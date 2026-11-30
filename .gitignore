@@ -1,0 +1,38 @@
+# macOS
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+__MACOSX/
+
+# Swift Package Manager & Xcode
+.build/
+.swiftpm/
+Package.resolved
+*.xcodeproj
+*.xcworkspace
+DerivedData/
+*.moved-aside
+*.pbxuser
+*.mode1v3
+*.perspectivev3
+
+# Packaged App & Release Artifacts
+dist/
+*.app/
+*.dmg
+*.icns
+*.zip
+*.sha256
+
+# Local Configs, Secrets & Caches
+.env
+.secrets.json
+translation_cache.json
+*.log
+
+# Editors & IDEs
+.vscode/
+.idea/
+*.swp
+*~

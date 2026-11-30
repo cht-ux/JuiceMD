@@ -1,0 +1,2019 @@
+// JuiceMD Main Application Controller & Native macOS Swift Bridge
+(function (global) {
+    'use strict';
+
+    const THEME_LABELS = {
+        github: 'GitHub',
+        newsprint: 'Newsprint',
+        pixyll: 'Pixyll',
+        gothic: 'Gothic',
+        night: 'Night',
+        carbon: 'Carbon'
+    };
+
+    function sendToNative(action, payload) {
+        try {
+            if (global.webkit && global.webkit.messageHandlers && global.webkit.messageHandlers.juicemd) {
+                global.webkit.messageHandlers.juicemd.postMessage({ action, payload: payload || {} });
+            }
+        } catch (err) {
+            console.error('Native bridge error:', err);
+        }
+    }
+
+    const state = {
+        tabId: null,
+        openTabs: [],
+        filePath: null,
+        baseDir: null,
+        title: '未命名.md',
+        dirty: false,
+        theme: 'github',
+        zoom: 1.0,
+        pageWidth: '860',
+        sidebarOpen: true,
+        defaultReadOnly: false,
+        initialPrefsApplied: false,
+        translationConfig: {
+            hasApiKey: false,
+            maskedApiKey: '',
+            baseURL: 'https://api.deepseek.com',
+            model: '',
+            cachedModels: [],
+            targetLang: 'auto',
+            style: 'technical',
+            customPrompt: '',
+            translateTables: true,
+            cacheCount: 0,
+            sessionTokens: 0,
+            sessionUnits: 0
+        },
+        askConfig: {
+            reuseTranslationKey: true,
+            hasOwnApiKey: false,
+            maskedOwnApiKey: '',
+            hasEffectiveApiKey: false,
+            baseURL: 'https://api.deepseek.com',
+            model: '',
+            cachedModels: [],
+            systemPrompt: '',
+            includeContext: true
+        },
+        sidebarTab: 'files',
+        workspaceName: null,
+        workspaceRoot: null,
+        workspaceTree: [],
+        flatFiles: [],
+        recentFiles: [],
+        expandedDirs: new Set(),
+        quickOpenIndex: 0
+    };
+
+    // DOM refs
+    const el = {
+        sidebar: document.getElementById('sidebar'),
+        resizer: document.getElementById('sidebar-resizer'),
+        tabs: document.querySelectorAll('.sidebar-tab'),
+        paneFiles: document.getElementById('pane-files'),
+        paneOutline: document.getElementById('pane-outline'),
+        workspaceName: document.getElementById('workspace-name'),
+        fileFilter: document.getElementById('file-filter'),
+        btnClearFilter: document.getElementById('btn-clear-filter'),
+        fileTree: document.getElementById('file-tree'),
+        recentSection: document.getElementById('recent-files-section'),
+        recentList: document.getElementById('recent-files-list'),
+        outlineList: document.getElementById('outline-list'),
+
+        titlebar: document.getElementById('titlebar'),
+        tabStrip: document.getElementById('tab-strip'),
+        btnNewTab: document.getElementById('btn-new-tab'),
+        readonlyPill: document.getElementById('readonly-pill'),
+
+        editorScroller: document.getElementById('editor-scroller'),
+        writeEl: document.getElementById('write'),
+        sourceView: document.getElementById('source-view'),
+        sourceGutter: document.getElementById('source-gutter'),
+        sourceTextarea: document.getElementById('source-textarea'),
+
+        findBar: document.getElementById('find-bar'),
+        findInput: document.getElementById('find-input'),
+        replaceRow: document.getElementById('replace-row'),
+        replaceInput: document.getElementById('replace-input'),
+        findCount: document.getElementById('find-count'),
+        btnToggleReplace: document.getElementById('btn-toggle-replace'),
+        btnFindCase: document.getElementById('btn-find-case'),
+        btnFindRegex: document.getElementById('btn-find-regex'),
+
+        btnToggleSidebar: document.getElementById('btn-toggle-sidebar'),
+        btnSourceMode: document.getElementById('btn-source-mode'),
+        btnReadonlyFooter: document.getElementById('btn-readonly-footer'),
+        btnOpenSettings: document.getElementById('btn-open-settings'),
+        btnBilingual: document.getElementById('btn-bilingual'),
+        bilingualLabel: document.getElementById('bilingual-label'),
+        btnReadonlyTop: document.getElementById('btn-readonly-top'),
+        btnThemeToggle: document.getElementById('btn-theme-toggle'),
+        btnFooterTheme: document.getElementById('btn-footer-theme'),
+        btnFontSize: document.getElementById('btn-font-size'),
+        fontSizeLabel: document.getElementById('font-size-label'),
+        btnFooterFontDec: document.getElementById('btn-footer-font-dec'),
+        btnFooterFontInc: document.getElementById('btn-footer-font-inc'),
+        btnPageWidth: document.getElementById('btn-page-width'),
+        pageWidthLabel: document.getElementById('page-width-label'),
+        btnWordCount: document.getElementById('btn-word-count'),
+        btnQuickOpen: document.getElementById('btn-quick-open'),
+        btnOpenFolder: document.getElementById('btn-open-folder'),
+        btnNewFile: document.getElementById('btn-new-file'),
+        btnRefreshTree: document.getElementById('btn-refresh-tree'),
+        chipFocus: document.getElementById('chip-focus'),
+        chipTypewriter: document.getElementById('chip-typewriter'),
+        statusToast: document.getElementById('status-toast'),
+
+        fontSizePopover: document.getElementById('font-size-popover'),
+        fontSizeReadout: document.getElementById('font-size-readout'),
+        fontSizeSlider: document.getElementById('font-size-slider'),
+        btnFontReset: document.getElementById('btn-font-reset'),
+        widthPopover: document.getElementById('width-popover'),
+        widthReadout: document.getElementById('width-readout'),
+        widthSlider: document.getElementById('width-slider'),
+        wordCountPopover: document.getElementById('word-count-popover'),
+        themePopover: document.getElementById('theme-popover'),
+        zoomLabel: document.getElementById('zoom-label'),
+
+        quickOpenOverlay: document.getElementById('quick-open-overlay'),
+        quickOpenInput: document.getElementById('quick-open-input'),
+        quickOpenList: document.getElementById('quick-open-list'),
+        contextMenu: document.getElementById('context-menu'),
+        dropOverlay: document.getElementById('drop-overlay')
+    };
+
+    let toastTimer = null;
+    function showToast(msg) {
+        el.statusToast.textContent = msg;
+        el.statusToast.classList.add('is-visible');
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+            el.statusToast.classList.remove('is-visible');
+        }, 2200);
+    }
+
+    function resolveAssetUrl(src) {
+        if (!src) return '';
+        const trimmed = src.trim();
+        if (/^(https?:|data:|blob:|juicemd-local:)/i.test(trimmed)) return trimmed;
+        const base = state.baseDir || state.workspaceRoot || '';
+        const params = new URLSearchParams({ src: trimmed, base });
+        return 'juicemd-local://asset?' + params.toString();
+    }
+
+    // Initialize Typora Editor
+    let contentSyncTimer = null;
+    const editor = new global.TyporaEditor({
+        writeEl: el.writeEl,
+        scrollerEl: el.editorScroller,
+        sourceViewEl: el.sourceView,
+        sourceTextarea: el.sourceTextarea,
+        sourceGutter: el.sourceGutter,
+        resolveAssetUrl,
+        onToast: showToast,
+        onOpenLink: (href) => {
+            sendToNative('openLink', { href, baseDir: state.baseDir || '' });
+        },
+        onOutlineChange: (outline) => {
+            renderOutline(outline);
+        },
+        onBlockRendered: (idx) => {
+            if (bilingual) bilingual.refreshBlock(idx);
+        },
+        onDocumentRendered: () => {
+            if (bilingual && bilingual.enabled) bilingual.rebuildAll();
+        },
+        onChange: (markdown, isDirty) => {
+            updateStats(markdown);
+            if (isDirty) {
+                setDirty(true);
+                clearTimeout(contentSyncTimer);
+                contentSyncTimer = setTimeout(() => {
+                    sendToNative('contentChanged', { content: markdown });
+                }, 150);
+            }
+        }
+    });
+
+    // Initialize Immersive Bilingual Reading Manager
+    const bilingual = global.BilingualManager ? new global.BilingualManager({
+        editor,
+        writeEl: el.writeEl,
+        scrollerEl: el.editorScroller,
+        sendToNative,
+        resolveAssetUrl,
+        onToast: showToast,
+        onNeedApiKey: () => openSettings('translation'),
+        onStateChange: (enabled, loading) => {
+            if (el.btnBilingual) el.btnBilingual.classList.toggle('is-active', enabled);
+            if (el.bilingualLabel) {
+                el.bilingualLabel.textContent = enabled ? (loading ? '翻译中…' : '双语中') : '双语';
+            }
+        }
+    }) : null;
+
+    // Initialize Floating Text Selection Toolbar
+    const selectionToolbar = global.SelectionToolbar ? new global.SelectionToolbar({
+        toolbarEl: document.getElementById('selection-toolbar'),
+        editor,
+        writeEl: el.writeEl,
+        sourceTextarea: el.sourceTextarea,
+        sendToNative,
+        onToast: showToast,
+        onNeedApiKey: () => openSettings('translation'),
+        onNeedAskSettings: () => openSettings('ask'),
+        getDefaultTargetLang: () => (state.translationConfig && state.translationConfig.targetLang) || 'auto',
+        getAskModelLabel: () => (state.askConfig && state.askConfig.model) || '未选模型',
+        getDocTitle: () => state.title || '',
+        onFindText: (query) => {
+            openFindBar(false);
+            el.findInput.value = query;
+            runFind();
+        }
+    }) : null;
+
+    // Right-click context menu on editor text selection
+    el.writeEl.addEventListener('contextmenu', (e) => {
+        if (!selectionToolbar) return;
+        const target = selectionToolbar._captureSelection();
+        if (!target) return;
+        e.preventDefault();
+        selectionToolbar.currentTarget = target;
+        const items = [
+            { label: '翻译选中内容 (⌥T)', onClick: () => selectionToolbar.triggerTranslateShortcut() },
+            { label: 'AI 询问选中内容 (⌥A)', onClick: () => selectionToolbar.triggerAskShortcut() },
+            { sep: true },
+            { label: '复制', onClick: () => selectionToolbar._executeAction('copy') }
+        ];
+        if (!editor.readOnly) {
+            items.push({ label: '剪切', onClick: () => selectionToolbar._executeAction('cut') });
+            items.push({ label: '粘贴替换', onClick: () => selectionToolbar._executeAction('paste') });
+            items.push({ sep: true });
+            items.push({ label: '加粗 (⌘B)', onClick: () => selectionToolbar._executeAction('bold') });
+            items.push({ label: '倾斜 (⌘I)', onClick: () => selectionToolbar._executeAction('italic') });
+            items.push({ label: '下划线 (⌘U)', onClick: () => selectionToolbar._executeAction('underline') });
+            items.push({ label: '中划线 (⌘⇧X)', onClick: () => selectionToolbar._executeAction('strike') });
+            items.push({ label: '清除格式', onClick: () => selectionToolbar._executeAction('clear') });
+        }
+        items.push({ sep: true });
+        items.push({ label: '在文档中查找', onClick: () => selectionToolbar._executeAction('find') });
+        showContextMenu(e.clientX, e.clientY, items);
+    });
+
+    function setDirty(dirty) {
+        state.dirty = dirty;
+        if (state.tabId) {
+            const activeTab = state.openTabs.find(t => t.id === state.tabId);
+            if (activeTab && activeTab.dirty !== dirty) {
+                activeTab.dirty = dirty;
+                renderTabBar();
+            }
+        }
+    }
+
+    // ==================== Browser-Style Document Tab Bar ====================
+    let draggedTabId = null;
+
+    function renderTabBar() {
+        if (!el.tabStrip) return;
+        el.tabStrip.innerHTML = '';
+
+        state.openTabs.forEach((tab, idx) => {
+            const tabEl = document.createElement('div');
+            tabEl.className = 'doc-tab' + (tab.active ? ' is-active' : '') + (tab.dirty ? ' is-dirty' : '');
+            tabEl.setAttribute('role', 'tab');
+            tabEl.setAttribute('aria-selected', String(Boolean(tab.active)));
+            tabEl.dataset.tabId = tab.id;
+            tabEl.dataset.tabIndex = String(idx);
+            tabEl.draggable = true;
+            tabEl.title = tab.path || tab.title;
+
+            tabEl.innerHTML = `
+                <span class="doc-tab-icon">
+                    <svg width="12" height="12" viewBox="0 0 16 16" fill="none"><path d="M3.5 2h6.2L13 5.3V14H3.5V2z" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/><path d="M9.5 2v3.5H13" stroke="currentColor" stroke-width="1.3"/></svg>
+                </span>
+                <span class="doc-tab-label-wrap">
+                    <span class="doc-tab-title"></span>
+                    ${tab.disambiguator ? '<span class="doc-tab-sub"></span>' : ''}
+                </span>
+                <span class="doc-tab-action">
+                    ${tab.dirty ? '<span class="doc-tab-dirty" title="有未保存的更改"></span>' : ''}
+                    <button type="button" class="doc-tab-close" title="关闭标签页 (⌘W)" aria-label="关闭标签页">×</button>
+                </span>
+            `;
+
+            tabEl.querySelector('.doc-tab-title').textContent = tab.title;
+            if (tab.disambiguator) {
+                tabEl.querySelector('.doc-tab-sub').textContent = tab.disambiguator;
+            }
+
+            // Click tab to switch
+            tabEl.addEventListener('click', (e) => {
+                if (e.target.closest('.doc-tab-close')) return;
+                if (!tab.active) {
+                    sendToNative('selectTab', { id: tab.id });
+                }
+            });
+
+            // Middle-click closes tab (classic browser behavior)
+            tabEl.addEventListener('auxclick', (e) => {
+                if (e.button === 1) {
+                    e.preventDefault();
+                    sendToNative('closeTab', { id: tab.id });
+                }
+            });
+
+            // Close button
+            tabEl.querySelector('.doc-tab-close').addEventListener('click', (e) => {
+                e.stopPropagation();
+                sendToNative('closeTab', { id: tab.id });
+            });
+
+            // Right-click browser tab menu
+            tabEl.addEventListener('contextmenu', (e) => {
+                e.preventDefault();
+                showTabContextMenu(e.clientX, e.clientY, tab, idx);
+            });
+
+            // Drag-to-reorder tabs
+            tabEl.addEventListener('dragstart', (e) => {
+                draggedTabId = tab.id;
+                tabEl.classList.add('is-dragging');
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/juicemd-tab', tab.id);
+            });
+
+            tabEl.addEventListener('dragend', () => {
+                draggedTabId = null;
+                el.tabStrip.querySelectorAll('.doc-tab').forEach(n => {
+                    n.classList.remove('is-dragging', 'drag-over-left', 'drag-over-right');
+                });
+            });
+
+            tabEl.addEventListener('dragover', (e) => {
+                if (!draggedTabId || draggedTabId === tab.id) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                const rect = tabEl.getBoundingClientRect();
+                const isLeft = (e.clientX - rect.left) < rect.width / 2;
+                tabEl.classList.toggle('drag-over-left', isLeft);
+                tabEl.classList.toggle('drag-over-right', !isLeft);
+            });
+
+            tabEl.addEventListener('dragleave', () => {
+                tabEl.classList.remove('drag-over-left', 'drag-over-right');
+            });
+
+            tabEl.addEventListener('drop', (e) => {
+                if (!draggedTabId || draggedTabId === tab.id) return;
+                e.preventDefault();
+                e.stopPropagation();
+                const rect = tabEl.getBoundingClientRect();
+                const isLeft = (e.clientX - rect.left) < rect.width / 2;
+                const fromIdx = state.openTabs.findIndex(t => t.id === draggedTabId);
+                let toIndex = isLeft ? idx : idx + 1;
+                if (fromIdx !== -1 && fromIdx < toIndex) toIndex -= 1;
+                sendToNative('reorderTab', { id: draggedTabId, toIndex });
+                draggedTabId = null;
+            });
+
+            el.tabStrip.appendChild(tabEl);
+
+            if (tab.active) {
+                requestAnimationFrame(() => {
+                    tabEl.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+                });
+            }
+        });
+    }
+
+    function showTabContextMenu(x, y, tab, idx) {
+        const items = [
+            { label: '关闭标签页', onClick: () => sendToNative('closeTab', { id: tab.id }) }
+        ];
+        if (state.openTabs.length > 1) {
+            items.push({ label: '关闭其他标签页', onClick: () => sendToNative('closeOtherTabs', { id: tab.id }) });
+        }
+        if (idx < state.openTabs.length - 1) {
+            items.push({ label: '关闭右侧标签页', onClick: () => sendToNative('closeTabsToRight', { id: tab.id }) });
+        }
+        if (tab.path) {
+            items.push({ sep: true });
+            items.push({
+                label: '复制文件路径',
+                onClick: () => {
+                    editor._copyText(tab.path);
+                    showToast('已复制文件路径');
+                }
+            });
+            items.push({ label: '在访达中显示', onClick: () => sendToNative('revealInFinder', { path: tab.path }) });
+        }
+        showContextMenu(x, y, items);
+    }
+
+    if (el.btnNewTab) {
+        el.btnNewTab.addEventListener('click', () => sendToNative('newTab'));
+    }
+
+    // Horizontal wheel scrolling across many tabs
+    if (el.tabStrip) {
+        el.tabStrip.addEventListener('wheel', (e) => {
+            if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+                el.tabStrip.scrollLeft += e.deltaY;
+            }
+        }, { passive: true });
+    }
+
+    function updateStats(markdown) {
+        const stats = global.CarbonMarkdown.computeStats(markdown);
+        el.btnWordCount.textContent = `${stats.words.toLocaleString()} 词`;
+        document.getElementById('stat-words').textContent = stats.words.toLocaleString();
+        document.getElementById('stat-chars').textContent = stats.charsWithSpaces.toLocaleString();
+        document.getElementById('stat-chars-nospace').textContent = stats.charsNoSpaces.toLocaleString();
+        document.getElementById('stat-lines').textContent = stats.lines.toLocaleString();
+        document.getElementById('stat-paragraphs').textContent = stats.paragraphs.toLocaleString();
+        document.getElementById('stat-readtime').textContent = `约 ${stats.readMinutes} 分钟`;
+    }
+
+    // ==================== Outline + Scroll-Spy ====================
+    let scrollSpyLockUntil = 0;
+    let lastOutlineSig = '';
+
+    function renderOutline(outline) {
+        const list = outline || [];
+        const sig = list.map(h => `${h.level}:${h.id}:${h.blockIndex}:${h.text}`).join('\u0001');
+        if (sig === lastOutlineSig && el.outlineList.children.length > 0) {
+            return;
+        }
+        lastOutlineSig = sig;
+
+        if (list.length === 0) {
+            el.outlineList.innerHTML = '<div class="sidebar-empty">当前文档暂无标题<br>使用 <code># 标题</code> 自动生成大纲</div>';
+            return;
+        }
+        el.outlineList.innerHTML = '';
+        list.forEach((h) => {
+            const item = document.createElement('div');
+            item.className = `outline-item level-${h.level}`;
+            item.dataset.headingId = h.id;
+            item.textContent = h.text || '(空标题)';
+            item.title = h.text;
+            item.addEventListener('mousedown', (e) => e.preventDefault());
+            item.addEventListener('click', () => {
+                scrollSpyLockUntil = Date.now() + 600;
+                setActiveOutlineItem(h.id);
+                editor.scrollToHeading(h.id, h.blockIndex);
+            });
+            el.outlineList.appendChild(item);
+        });
+        updateOutlineScrollSpy();
+    }
+
+    function setActiveOutlineItem(id) {
+        el.outlineList.querySelectorAll('.outline-item').forEach(node => {
+            const active = node.dataset.headingId === id;
+            node.classList.toggle('is-active', active);
+            if (active) {
+                // Keep active outline item visible inside sidebar
+                const parent = el.outlineList;
+                const pRect = parent.getBoundingClientRect();
+                const nRect = node.getBoundingClientRect();
+                if (nRect.top < pRect.top || nRect.bottom > pRect.bottom) {
+                    node.scrollIntoView({ block: 'nearest' });
+                }
+            }
+        });
+    }
+
+    let scrollSpyRaf = null;
+    function updateOutlineScrollSpy() {
+        if (editor.sourceMode) return;
+        if (Date.now() < scrollSpyLockUntil) return;
+        const headings = Array.from(
+            el.writeEl.querySelectorAll('h1[data-heading-id], h2[data-heading-id], h3[data-heading-id], h4[data-heading-id], h5[data-heading-id], h6[data-heading-id]')
+        );
+        if (headings.length === 0) return;
+        const topEdge = el.editorScroller.getBoundingClientRect().top + 80;
+        let currentId = headings[0].dataset.headingId;
+        for (const h of headings) {
+            if (h.getBoundingClientRect().top <= topEdge) {
+                currentId = h.dataset.headingId;
+            } else {
+                break;
+            }
+        }
+        setActiveOutlineItem(currentId);
+    }
+
+    el.editorScroller.addEventListener('scroll', () => {
+        if (scrollSpyRaf) return;
+        scrollSpyRaf = requestAnimationFrame(() => {
+            scrollSpyRaf = null;
+            updateOutlineScrollSpy();
+        });
+    });
+
+    // ==================== Sidebar File Tree ====================
+    function flattenFiles(nodes, out = []) {
+        for (const node of nodes || []) {
+            if (node.isDirectory) {
+                flattenFiles(node.children || [], out);
+            } else {
+                out.push(node);
+            }
+        }
+        return out;
+    }
+
+    function renderFileTree() {
+        const filter = (el.fileFilter.value || '').trim().toLowerCase();
+        el.btnClearFilter.classList.toggle('hidden', !filter);
+        el.fileTree.innerHTML = '';
+
+        if (!state.workspaceRoot) {
+            el.workspaceName.textContent = '未打开文件夹';
+            const empty = document.createElement('div');
+            empty.className = 'sidebar-empty';
+            empty.innerHTML = `
+                <div>尚未打开工作区文件夹</div>
+                <button type="button" class="sidebar-cta" id="cta-open-folder">打开文件夹...</button>
+            `;
+            el.fileTree.appendChild(empty);
+            empty.querySelector('#cta-open-folder').addEventListener('click', () => sendToNative('openFolderDialog'));
+            renderRecentFiles();
+            return;
+        }
+
+        el.workspaceName.textContent = state.workspaceName || '文件夹';
+        el.workspaceName.title = state.workspaceRoot;
+
+        if (filter) {
+            const matched = state.flatFiles.filter(f =>
+                f.name.toLowerCase().includes(filter) || (f.relativePath || '').toLowerCase().includes(filter)
+            );
+            if (matched.length === 0) {
+                el.fileTree.innerHTML = '<div class="sidebar-empty">未找到匹配的 Markdown 文件</div>';
+            } else {
+                matched.forEach(file => el.fileTree.appendChild(createFileRow(file, 0)));
+            }
+        } else if (state.workspaceTree.length === 0) {
+            el.fileTree.innerHTML = '<div class="sidebar-empty">文件夹内暂无 Markdown 文件<br>点击上方 + 新建文档</div>';
+        } else {
+            renderTreeNodes(state.workspaceTree, el.fileTree, 0);
+        }
+        renderRecentFiles();
+    }
+
+    function renderTreeNodes(nodes, container, depth) {
+        for (const node of nodes) {
+            if (node.isDirectory) {
+                const isExpanded = state.expandedDirs.has(node.path);
+                const row = document.createElement('div');
+                row.className = 'tree-row tree-dir';
+                row.style.paddingLeft = (8 + depth * 14) + 'px';
+                row.innerHTML = `
+                    <span class="tree-chevron${isExpanded ? ' is-open' : ''}">▸</span>
+                    <span class="tree-icon">
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M1.5 3.5A1.5 1.5 0 013 2h3l1.5 1.5H13A1.5 1.5 0 0114.5 5v7.5A1.5 1.5 0 0113 14H3a1.5 1.5 0 01-1.5-1.5v-9z" stroke="currentColor" stroke-width="1.2"/></svg>
+                    </span>
+                    <span class="tree-label"></span>
+                `;
+                row.querySelector('.tree-label').textContent = node.name;
+                row.addEventListener('click', () => {
+                    if (state.expandedDirs.has(node.path)) state.expandedDirs.delete(node.path);
+                    else state.expandedDirs.add(node.path);
+                    renderFileTree();
+                });
+                row.addEventListener('contextmenu', (e) => {
+                    e.preventDefault();
+                    showFileContextMenu(e.clientX, e.clientY, node);
+                });
+                container.appendChild(row);
+                if (isExpanded && node.children) {
+                    renderTreeNodes(node.children, container, depth + 1);
+                }
+            } else {
+                container.appendChild(createFileRow(node, depth));
+            }
+        }
+    }
+
+    function createFileRow(file, depth) {
+        const row = document.createElement('div');
+        const isActive = state.filePath && state.filePath === file.path;
+        row.className = 'tree-row tree-file' + (isActive ? ' is-active' : '');
+        row.style.paddingLeft = (12 + depth * 14) + 'px';
+        row.title = file.path;
+
+        const dotIdx = file.name.lastIndexOf('.');
+        const base = dotIdx > 0 ? file.name.slice(0, dotIdx) : file.name;
+        const ext = dotIdx > 0 ? file.name.slice(dotIdx) : '';
+
+        row.innerHTML = `
+            <span class="tree-icon">
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M3.5 2h6.2L13 5.3V14H3.5V2z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/><path d="M9.5 2v3.5H13" stroke="currentColor" stroke-width="1.2"/></svg>
+            </span>
+            <span class="tree-label"></span>
+            <span class="tree-ext"></span>
+        `;
+        row.querySelector('.tree-label').textContent = base;
+        row.querySelector('.tree-ext').textContent = ext;
+
+        row.addEventListener('click', () => {
+            sendToNative('openFile', { path: file.path });
+        });
+        row.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            showFileContextMenu(e.clientX, e.clientY, file);
+        });
+        return row;
+    }
+
+    function renderRecentFiles() {
+        const recents = state.recentFiles || [];
+        if (recents.length === 0) {
+            el.recentSection.classList.add('hidden');
+            return;
+        }
+        el.recentSection.classList.remove('hidden');
+        el.recentList.innerHTML = '';
+        recents.slice(0, 8).forEach(path => {
+            const name = path.split('/').pop();
+            const row = document.createElement('div');
+            row.className = 'tree-row' + (state.filePath === path ? ' is-active' : '');
+            row.title = path;
+            row.innerHTML = `<span class="tree-icon">◷</span><span class="tree-label"></span>`;
+            row.querySelector('.tree-label').textContent = name;
+            row.addEventListener('click', () => sendToNative('openFile', { path }));
+            el.recentList.appendChild(row);
+        });
+    }
+
+    // ==================== Context Menu ====================
+    function hideContextMenu() {
+        el.contextMenu.classList.add('hidden');
+    }
+
+    function showContextMenu(x, y, items) {
+        el.contextMenu.innerHTML = '';
+        items.forEach(item => {
+            if (item.sep) {
+                const sep = document.createElement('div');
+                sep.className = 'ctx-sep';
+                el.contextMenu.appendChild(sep);
+                return;
+            }
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'ctx-item' + (item.danger ? ' is-danger' : '');
+            btn.textContent = item.label;
+            btn.addEventListener('click', () => {
+                hideContextMenu();
+                item.onClick();
+            });
+            el.contextMenu.appendChild(btn);
+        });
+        el.contextMenu.classList.remove('hidden');
+        const rect = el.contextMenu.getBoundingClientRect();
+        const left = Math.min(x, window.innerWidth - rect.width - 8);
+        const top = Math.min(y, window.innerHeight - rect.height - 8);
+        el.contextMenu.style.left = Math.max(6, left) + 'px';
+        el.contextMenu.style.top = Math.max(6, top) + 'px';
+    }
+
+    function showFileContextMenu(x, y, node) {
+        const items = [];
+        if (node.isDirectory) {
+            items.push({ label: '在此新建 Markdown 文件...', onClick: () => sendToNative('createFileInDir', { dir: node.path }) });
+            items.push({ label: '新建子文件夹...', onClick: () => sendToNative('createFolderInDir', { dir: node.path }) });
+            items.push({ sep: true });
+        } else {
+            items.push({ label: '打开', onClick: () => sendToNative('openFile', { path: node.path }) });
+            items.push({ label: '重命名...', onClick: () => sendToNative('renameItem', { path: node.path }) });
+            items.push({ sep: true });
+        }
+        items.push({ label: '在访达中显示', onClick: () => sendToNative('revealInFinder', { path: node.path }) });
+        items.push({ sep: true });
+        items.push({ label: '移到废纸篓', danger: true, onClick: () => sendToNative('trashItem', { path: node.path }) });
+        showContextMenu(x, y, items);
+    }
+
+    // ==================== Theme & Zoom ====================
+    function applyTheme(themeName, notifyNative = true) {
+        const valid = THEME_LABELS[themeName] ? themeName : 'github';
+        state.theme = valid;
+        document.documentElement.setAttribute('data-theme', valid);
+        el.btnFooterTheme.textContent = THEME_LABELS[valid];
+        document.querySelectorAll('.theme-card').forEach(c => {
+            c.classList.toggle('is-active', c.dataset.themeChoice === valid);
+        });
+        if (notifyNative) {
+            sendToNative('themeChanged', { theme: valid, isDark: valid === 'night' || valid === 'carbon' });
+        }
+    }
+
+    function applyZoom(scale, notifyNative = true) {
+        const px = Math.max(12, Math.min(28, Math.round((scale || 1.0) * 16)));
+        const normalized = Math.round((px / 16) * 1000) / 1000;
+        state.zoom = normalized;
+        document.documentElement.style.setProperty('--zoom-scale', String(normalized));
+        const pct = Math.round(normalized * 100);
+        if (el.zoomLabel) el.zoomLabel.textContent = pct + '%';
+        if (el.fontSizeLabel) el.fontSizeLabel.textContent = px + 'px';
+        if (el.fontSizeReadout) el.fontSizeReadout.textContent = `${px} px (${pct}%)`;
+        if (el.fontSizeSlider) el.fontSizeSlider.value = String(px);
+        document.querySelectorAll('.font-preset-btn').forEach(btn => {
+            btn.classList.toggle('is-active', Number(btn.dataset.fontPx) === px);
+        });
+        // Keep any currently open inline block textarea height synced after font change
+        const activeTa = el.writeEl.querySelector('.md-block.is-active textarea');
+        if (activeTa) {
+            activeTa.style.height = 'auto';
+            activeTa.style.height = Math.max(24, activeTa.scrollHeight) + 'px';
+        }
+        if (notifyNative) sendToNative('zoomChanged', { zoom: normalized });
+    }
+
+    function applyFontPx(px, notifyNative = true) {
+        applyZoom(px / 16, notifyNative);
+    }
+
+    function stepFontPx(delta) {
+        const curPx = Math.round((state.zoom || 1.0) * 16);
+        applyFontPx(curPx + delta, true);
+    }
+
+    const WIDTH_PRESET_LABELS = {
+        '720': '窄版',
+        '860': '标准',
+        '1120': '宽版',
+        'full': '全宽'
+    };
+    const WIDTH_CYCLE = ['720', '860', '1120', 'full'];
+
+    function applyPageWidth(rawValue, notifyNative = true) {
+        let val = String(rawValue || '860').trim().toLowerCase();
+        if (val === 'full' || val === '100%') {
+            val = 'full';
+            document.body.classList.add('page-width-full');
+            document.documentElement.style.setProperty('--page-width', '100%');
+            if (el.pageWidthLabel) el.pageWidthLabel.textContent = '全宽';
+            if (el.widthReadout) el.widthReadout.textContent = '全宽 (100%)';
+            if (el.widthSlider) el.widthSlider.value = '1800';
+        } else {
+            const num = Math.max(600, Math.min(1800, Math.round((parseInt(val, 10) || 860) / 10) * 10));
+            val = String(num);
+            document.body.classList.remove('page-width-full');
+            document.documentElement.style.setProperty('--page-width', num + 'px');
+            if (el.pageWidthLabel) el.pageWidthLabel.textContent = WIDTH_PRESET_LABELS[val] || `${num}px`;
+            if (el.widthReadout) el.widthReadout.textContent = `${num} px`;
+            if (el.widthSlider) el.widthSlider.value = val;
+        }
+        state.pageWidth = val;
+        document.querySelectorAll('.width-preset-btn').forEach(btn => {
+            btn.classList.toggle('is-active', btn.dataset.widthPreset === val);
+        });
+        if (notifyNative) {
+            sendToNative('pageWidthChanged', { width: val });
+        }
+    }
+
+    // ==================== Sidebar Toggle & Resize ====================
+    function setSidebarOpen(open, notifyNative = true) {
+        state.sidebarOpen = open;
+        document.body.classList.toggle('sidebar-open', open);
+        el.btnToggleSidebar.classList.toggle('is-active', open);
+        if (notifyNative) sendToNative('sidebarChanged', { open });
+    }
+
+    function setSidebarTab(tab) {
+        state.sidebarTab = tab;
+        el.tabs.forEach(t => {
+            const active = t.dataset.tab === tab;
+            t.classList.toggle('is-active', active);
+            t.setAttribute('aria-selected', String(active));
+        });
+        el.paneFiles.classList.toggle('is-active', tab === 'files');
+        el.paneOutline.classList.toggle('is-active', tab === 'outline');
+    }
+
+    (function initResizer() {
+        let dragging = false;
+        el.resizer.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            dragging = true;
+            el.resizer.classList.add('is-dragging');
+        });
+        window.addEventListener('mousemove', (e) => {
+            if (!dragging) return;
+            const w = Math.max(180, Math.min(460, e.clientX));
+            document.documentElement.style.setProperty('--sidebar-width', w + 'px');
+        });
+        window.addEventListener('mouseup', () => {
+            if (!dragging) return;
+            dragging = false;
+            el.resizer.classList.remove('is-dragging');
+            const w = parseInt(getComputedStyle(el.sidebar).width, 10) || 260;
+            sendToNative('sidebarWidthChanged', { width: w });
+        });
+    })();
+
+    // ==================== Find & Replace UI ====================
+    function openFindBar(showReplace = false) {
+        el.findBar.classList.remove('hidden');
+        el.replaceRow.classList.toggle('hidden', !showReplace);
+        el.btnToggleReplace.textContent = showReplace ? '▾' : '▸';
+        el.findInput.focus();
+        el.findInput.select();
+        runFind();
+    }
+
+    function closeFindBar() {
+        el.findBar.classList.add('hidden');
+        editor.clearFind();
+        el.findCount.textContent = '0/0';
+    }
+
+    function runFind() {
+        const res = editor.find(el.findInput.value, {
+            caseSensitive: el.btnFindCase.classList.contains('is-active'),
+            regex: el.btnFindRegex.classList.contains('is-active')
+        });
+        el.findCount.textContent = `${res.current}/${res.total}`;
+    }
+
+    el.findInput.addEventListener('input', runFind);
+    el.findInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            const res = editor.findStep(e.shiftKey ? -1 : 1);
+            el.findCount.textContent = `${res.current}/${res.total}`;
+        } else if (e.key === 'Escape') {
+            closeFindBar();
+        }
+    });
+    el.btnToggleReplace.addEventListener('click', () => {
+        const hidden = el.replaceRow.classList.toggle('hidden');
+        el.btnToggleReplace.textContent = hidden ? '▸' : '▾';
+    });
+    el.btnFindCase.addEventListener('click', () => {
+        el.btnFindCase.classList.toggle('is-active');
+        runFind();
+    });
+    el.btnFindRegex.addEventListener('click', () => {
+        el.btnFindRegex.classList.toggle('is-active');
+        runFind();
+    });
+    document.getElementById('btn-find-prev').addEventListener('click', () => {
+        const res = editor.findStep(-1);
+        el.findCount.textContent = `${res.current}/${res.total}`;
+    });
+    document.getElementById('btn-find-next').addEventListener('click', () => {
+        const res = editor.findStep(1);
+        el.findCount.textContent = `${res.current}/${res.total}`;
+    });
+    document.getElementById('btn-find-close').addEventListener('click', closeFindBar);
+    document.getElementById('btn-replace-one').addEventListener('click', () => {
+        const res = editor.replaceCurrent(el.replaceInput.value);
+        el.findCount.textContent = `${res.current}/${res.total}`;
+    });
+    document.getElementById('btn-replace-all').addEventListener('click', () => {
+        const res = editor.replaceAll(el.replaceInput.value);
+        el.findCount.textContent = `${res.current}/${res.total}`;
+        showToast('已完成全部替换');
+    });
+
+    // ==================== Quick Open Modal ====================
+    function getQuickOpenCandidates(query) {
+        const q = (query || '').trim().toLowerCase();
+        const seen = new Set();
+        const all = [];
+        for (const f of state.flatFiles) {
+            seen.add(f.path);
+            all.push({ name: f.name, path: f.path, sub: f.relativePath || f.path });
+        }
+        for (const p of state.recentFiles || []) {
+            if (!seen.has(p)) {
+                all.push({ name: p.split('/').pop(), path: p, sub: p });
+            }
+        }
+        if (!q) return all.slice(0, 30);
+        return all.filter(item =>
+            item.name.toLowerCase().includes(q) || item.sub.toLowerCase().includes(q)
+        ).slice(0, 30);
+    }
+
+    function renderQuickOpenList() {
+        const items = getQuickOpenCandidates(el.quickOpenInput.value);
+        state.quickOpenIndex = Math.min(state.quickOpenIndex, Math.max(0, items.length - 1));
+        el.quickOpenList.innerHTML = '';
+        if (items.length === 0) {
+            el.quickOpenList.innerHTML = '<div class="sidebar-empty">无匹配文件 — 按 ⌥⌘O 打开一个文件夹</div>';
+            return;
+        }
+        items.forEach((item, idx) => {
+            const row = document.createElement('div');
+            row.className = 'qo-item' + (idx === state.quickOpenIndex ? ' is-selected' : '');
+            row.innerHTML = `<span class="qo-name"></span><span class="qo-path"></span>`;
+            row.querySelector('.qo-name').textContent = item.name;
+            row.querySelector('.qo-path').textContent = item.sub;
+            row.addEventListener('click', () => {
+                closeQuickOpen();
+                sendToNative('openFile', { path: item.path });
+            });
+            el.quickOpenList.appendChild(row);
+        });
+    }
+
+    function openQuickOpen() {
+        el.quickOpenOverlay.classList.remove('hidden');
+        el.quickOpenInput.value = '';
+        state.quickOpenIndex = 0;
+        renderQuickOpenList();
+        el.quickOpenInput.focus();
+    }
+
+    function closeQuickOpen() {
+        el.quickOpenOverlay.classList.add('hidden');
+    }
+
+    el.quickOpenInput.addEventListener('input', () => {
+        state.quickOpenIndex = 0;
+        renderQuickOpenList();
+    });
+    el.quickOpenInput.addEventListener('keydown', (e) => {
+        const items = getQuickOpenCandidates(el.quickOpenInput.value);
+        if (e.key === 'Escape') {
+            closeQuickOpen();
+        } else if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            state.quickOpenIndex = (state.quickOpenIndex + 1) % Math.max(1, items.length);
+            renderQuickOpenList();
+        } else if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            state.quickOpenIndex = (state.quickOpenIndex - 1 + Math.max(1, items.length)) % Math.max(1, items.length);
+            renderQuickOpenList();
+        } else if (e.key === 'Enter' && items[state.quickOpenIndex]) {
+            e.preventDefault();
+            const chosen = items[state.quickOpenIndex];
+            closeQuickOpen();
+            sendToNative('openFile', { path: chosen.path });
+        }
+    });
+    el.quickOpenOverlay.addEventListener('click', (e) => {
+        if (e.target === el.quickOpenOverlay) closeQuickOpen();
+    });
+
+    // ==================== Popovers & Button Bindings ====================
+    function closePopovers(except) {
+        if (except !== el.wordCountPopover) el.wordCountPopover.classList.add('hidden');
+        if (except !== el.themePopover) el.themePopover.classList.add('hidden');
+        if (el.widthPopover && except !== el.widthPopover) el.widthPopover.classList.add('hidden');
+        if (el.fontSizePopover && except !== el.fontSizePopover) el.fontSizePopover.classList.add('hidden');
+        hideContextMenu();
+    }
+
+    document.addEventListener('click', (e) => {
+        if (!e.target.closest('.popover, #btn-word-count, #btn-theme-toggle, #btn-footer-theme, #btn-page-width, #btn-font-size')) {
+            closePopovers();
+        }
+        if (!e.target.closest('#context-menu')) {
+            hideContextMenu();
+        }
+    });
+
+    el.tabs.forEach(tab => tab.addEventListener('click', () => setSidebarTab(tab.dataset.tab)));
+    el.fileFilter.addEventListener('input', renderFileTree);
+    el.btnClearFilter.addEventListener('click', () => { el.fileFilter.value = ''; renderFileTree(); });
+
+    el.btnToggleSidebar.addEventListener('click', () => setSidebarOpen(!state.sidebarOpen));
+    el.btnSourceMode.addEventListener('click', () => toggleSourceMode());
+    el.btnReadonlyFooter.addEventListener('click', () => toggleReadOnly());
+    el.btnReadonlyTop.addEventListener('click', () => toggleReadOnly());
+    el.btnQuickOpen.addEventListener('click', openQuickOpen);
+    el.btnOpenFolder.addEventListener('click', () => sendToNative('openFolderDialog'));
+    el.btnNewFile.addEventListener('click', () => sendToNative('createFileInDir', { dir: state.workspaceRoot || '' }));
+    el.btnRefreshTree.addEventListener('click', () => sendToNative('refreshWorkspace'));
+
+    el.btnWordCount.addEventListener('click', (e) => {
+        e.stopPropagation();
+        closePopovers(el.wordCountPopover);
+        el.wordCountPopover.classList.toggle('hidden');
+    });
+
+    function toggleThemePopover(fromBottom) {
+        return (e) => {
+            e.stopPropagation();
+            closePopovers(el.themePopover);
+            el.themePopover.classList.toggle('anchor-bottom', Boolean(fromBottom));
+            el.themePopover.classList.toggle('hidden');
+        };
+    }
+    el.btnThemeToggle.addEventListener('click', toggleThemePopover(false));
+    el.btnFooterTheme.addEventListener('click', toggleThemePopover(true));
+
+    if (el.btnFooterFontDec) {
+        el.btnFooterFontDec.addEventListener('click', (e) => {
+            e.stopPropagation();
+            stepFontPx(-1);
+        });
+    }
+    if (el.btnFooterFontInc) {
+        el.btnFooterFontInc.addEventListener('click', (e) => {
+            e.stopPropagation();
+            stepFontPx(1);
+        });
+    }
+    if (el.btnFontSize && el.fontSizePopover) {
+        el.btnFontSize.addEventListener('click', (e) => {
+            e.stopPropagation();
+            closePopovers(el.fontSizePopover);
+            el.fontSizePopover.classList.toggle('hidden');
+        });
+        el.btnFontSize.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            applyFontPx(16, true);
+            showToast('字体大小已重置为 16px');
+        });
+    }
+    document.querySelectorAll('.font-preset-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            applyFontPx(Number(btn.dataset.fontPx), true);
+        });
+    });
+    if (el.btnFontReset) {
+        el.btnFontReset.addEventListener('click', () => {
+            applyFontPx(16, true);
+            showToast('字体大小已重置为 16px');
+        });
+    }
+    if (el.fontSizeSlider) {
+        let fontSaveTimer = null;
+        el.fontSizeSlider.addEventListener('input', () => {
+            applyFontPx(Number(el.fontSizeSlider.value), false);
+            clearTimeout(fontSaveTimer);
+            fontSaveTimer = setTimeout(() => {
+                sendToNative('zoomChanged', { zoom: state.zoom });
+            }, 150);
+        });
+    }
+
+    // Cmd + Wheel quick font zoom
+    let wheelZoomCooldown = 0;
+    document.addEventListener('wheel', (e) => {
+        if (!e.metaKey || Math.abs(e.deltaY) < 4) return;
+        e.preventDefault();
+        const now = Date.now();
+        if (now - wheelZoomCooldown < 80) return;
+        wheelZoomCooldown = now;
+        stepFontPx(e.deltaY < 0 ? 1 : -1);
+    }, { passive: false });
+
+    if (el.btnPageWidth && el.widthPopover) {
+        el.btnPageWidth.addEventListener('click', (e) => {
+            e.stopPropagation();
+            closePopovers(el.widthPopover);
+            el.widthPopover.classList.toggle('hidden');
+        });
+        // Right-click on the bottom-right width button cycles presets immediately (窄版 → 标准 → 宽版 → 全宽)
+        el.btnPageWidth.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const curIdx = WIDTH_CYCLE.indexOf(state.pageWidth);
+            const next = WIDTH_CYCLE[(curIdx + 1) % WIDTH_CYCLE.length];
+            applyPageWidth(next, true);
+            showToast('页面宽度：' + (WIDTH_PRESET_LABELS[next] || next));
+        });
+    }
+
+    document.querySelectorAll('.width-preset-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            applyPageWidth(btn.dataset.widthPreset, true);
+        });
+    });
+
+    if (el.widthSlider) {
+        let widthSaveTimer = null;
+        el.widthSlider.addEventListener('pointerdown', () => {
+            document.body.classList.add('is-resizing-width');
+        });
+        window.addEventListener('pointerup', () => {
+            document.body.classList.remove('is-resizing-width');
+        });
+        el.widthSlider.addEventListener('input', () => {
+            applyPageWidth(el.widthSlider.value, false);
+            clearTimeout(widthSaveTimer);
+            widthSaveTimer = setTimeout(() => {
+                sendToNative('pageWidthChanged', { width: state.pageWidth });
+            }, 150);
+        });
+    }
+
+    document.querySelectorAll('.theme-card').forEach(card => {
+        card.addEventListener('click', () => {
+            applyTheme(card.dataset.themeChoice);
+            el.themePopover.classList.add('hidden');
+        });
+    });
+
+    document.getElementById('btn-zoom-in').addEventListener('click', () => stepFontPx(1));
+    document.getElementById('btn-zoom-out').addEventListener('click', () => stepFontPx(-1));
+
+    el.chipFocus.addEventListener('click', () => toggleFocusMode());
+    el.chipTypewriter.addEventListener('click', () => toggleTypewriterMode());
+
+    // Native Window Drag on unified titlebar & sidebar top bar
+    document.addEventListener('mousedown', (e) => {
+        if (e.button === 0 && e.target.dataset && e.target.dataset.windowDrag === 'true') {
+            if (e.detail === 2) {
+                sendToNative('toggleWindowZoom');
+            } else {
+                sendToNative('startWindowDrag');
+            }
+        }
+    });
+
+    // ==================== Unified App Settings Modal (⌘,) ====================
+    const settingsOverlay = document.getElementById('settings-overlay');
+    const settingsNavBtns = document.querySelectorAll('.settings-nav-btn');
+    const setFontSlider = document.getElementById('set-font-slider');
+    const setFontVal = document.getElementById('set-font-val');
+    const setPageWidth = document.getElementById('set-page-width');
+    const setDefaultReadOnly = document.getElementById('set-default-readonly');
+    const setSidebarOpenEl = document.getElementById('set-sidebar-open');
+
+    // Translation settings refs
+    const setTransApiKey = document.getElementById('set-trans-apikey');
+    const setApiKeyStatus = document.getElementById('set-apikey-status');
+    const btnToggleKeyVis = document.getElementById('btn-toggle-key-vis');
+    const btnClearKey = document.getElementById('btn-clear-key');
+    const setTransBaseURL = document.getElementById('set-trans-baseurl');
+    const setTransModelSelect = document.getElementById('set-trans-model-select');
+    const setTransModelCustom = document.getElementById('set-trans-model-custom');
+    const setTransLang = document.getElementById('set-trans-lang');
+    const setTransStyle = document.getElementById('set-trans-style');
+    const setTransPrompt = document.getElementById('set-trans-prompt');
+    const setTransTables = document.getElementById('set-trans-tables');
+    const setCacheStats = document.getElementById('set-cache-stats');
+    const setTestStatus = document.getElementById('set-test-status');
+
+    // AI Ask settings refs
+    const setAskReuseKey = document.getElementById('set-ask-reuse-key');
+    const setAskKeyBlock = document.getElementById('set-ask-key-block');
+    const setAskApiKey = document.getElementById('set-ask-apikey');
+    const setAskApiKeyStatus = document.getElementById('set-ask-apikey-status');
+    const btnToggleAskKeyVis = document.getElementById('btn-toggle-ask-key-vis');
+    const btnClearAskKey = document.getElementById('btn-clear-ask-key');
+    const setAskBaseURL = document.getElementById('set-ask-baseurl');
+    const setAskModelSelect = document.getElementById('set-ask-model-select');
+    const setAskModelCustom = document.getElementById('set-ask-model-custom');
+    const setAskPrompt = document.getElementById('set-ask-prompt');
+    const setAskContext = document.getElementById('set-ask-context');
+    const setAskTestStatus = document.getElementById('set-ask-test-status');
+
+    let settingsSelectedTheme = state.theme;
+    let settingsClearKeyFlag = false;
+    let settingsClearAskKeyFlag = false;
+    let settingsPreviewBackup = null;
+
+    function rebuildModelOptions(selectEl, customEl, models, selectedModel) {
+        if (!selectEl || !customEl) return;
+        const list = Array.isArray(models) ? models.filter(Boolean) : [];
+        selectEl.innerHTML = '';
+
+        list.forEach(modelId => {
+            const opt = document.createElement('option');
+            opt.value = modelId;
+            opt.textContent = modelId;
+            selectEl.appendChild(opt);
+        });
+
+        const customOpt = document.createElement('option');
+        customOpt.value = '__custom__';
+        customOpt.textContent = list.length > 0 ? '自定义模型名称...' : '自定义模型（点击右上角拉取列表）';
+        selectEl.appendChild(customOpt);
+
+        const target = (selectedModel || '').trim();
+        if (target && list.includes(target)) {
+            selectEl.value = target;
+            customEl.value = '';
+            customEl.classList.add('hidden');
+        } else if (!target && list.length > 0) {
+            selectEl.value = list[0];
+            customEl.value = '';
+            customEl.classList.add('hidden');
+        } else {
+            selectEl.value = '__custom__';
+            customEl.value = target;
+            customEl.classList.remove('hidden');
+        }
+    }
+
+    function readModelSelector(selectEl, customEl) {
+        if (!selectEl) return '';
+        if (selectEl.value === '__custom__') {
+            return (customEl && customEl.value.trim()) || '';
+        }
+        return selectEl.value || '';
+    }
+
+    if (setTransModelSelect && setTransModelCustom) {
+        setTransModelSelect.addEventListener('change', () => {
+            setTransModelCustom.classList.toggle('hidden', setTransModelSelect.value !== '__custom__');
+            if (setTransModelSelect.value === '__custom__') setTransModelCustom.focus();
+        });
+    }
+    if (setAskModelSelect && setAskModelCustom) {
+        setAskModelSelect.addEventListener('change', () => {
+            setAskModelCustom.classList.toggle('hidden', setAskModelSelect.value !== '__custom__');
+            if (setAskModelSelect.value === '__custom__') setAskModelCustom.focus();
+        });
+    }
+
+    function switchSettingsTab(tabName) {
+        settingsNavBtns.forEach(btn => btn.classList.toggle('is-active', btn.dataset.settingsTab === tabName));
+        document.getElementById('settings-pane-general').classList.toggle('is-active', tabName === 'general');
+        document.getElementById('settings-pane-translation').classList.toggle('is-active', tabName === 'translation');
+        document.getElementById('settings-pane-ask').classList.toggle('is-active', tabName === 'ask');
+    }
+
+    function populateSettingsForm(prefs) {
+        if (!prefs) return;
+        settingsSelectedTheme = prefs.theme || state.theme;
+        document.querySelectorAll('.settings-theme-card').forEach(c => {
+            c.classList.toggle('is-active', c.dataset.settingsTheme === settingsSelectedTheme);
+        });
+        const px = Math.round((prefs.zoom || state.zoom || 1.0) * 16);
+        if (setFontSlider) setFontSlider.value = String(px);
+        if (setFontVal) setFontVal.textContent = `${px} px`;
+        if (setPageWidth) {
+            const w = String(prefs.pageWidth || state.pageWidth || '860');
+            const oldCustom = setPageWidth.querySelector('option[data-custom-width="1"]');
+            if (oldCustom) oldCustom.remove();
+            if (['720', '860', '1120', 'full'].includes(w)) {
+                setPageWidth.value = w;
+            } else {
+                const opt = document.createElement('option');
+                opt.value = w;
+                opt.dataset.customWidth = '1';
+                opt.textContent = `自定义 (${w}px)`;
+                setPageWidth.appendChild(opt);
+                setPageWidth.value = w;
+            }
+        }
+        if (setDefaultReadOnly) setDefaultReadOnly.checked = Boolean(prefs.defaultReadOnly);
+        if (setSidebarOpenEl) setSidebarOpenEl.checked = typeof prefs.sidebarOpen === 'boolean' ? prefs.sidebarOpen : state.sidebarOpen;
+
+        const tr = prefs.translation || state.translationConfig;
+        if (tr) {
+            state.translationConfig = Object.assign({}, state.translationConfig, tr);
+            settingsClearKeyFlag = false;
+            if (setTransApiKey) {
+                setTransApiKey.value = '';
+                setTransApiKey.type = 'password';
+                setTransApiKey.placeholder = tr.hasApiKey
+                    ? `已配置 (${tr.maskedApiKey}) — 如需更换请输入新 Key`
+                    : '输入 DeepSeek API Key (sk-...)';
+            }
+            if (btnToggleKeyVis) btnToggleKeyVis.textContent = '显示';
+            if (setApiKeyStatus) {
+                setApiKeyStatus.textContent = tr.hasApiKey ? `已配置 (${tr.maskedApiKey})` : '未配置';
+                setApiKeyStatus.classList.toggle('is-configured', Boolean(tr.hasApiKey));
+            }
+            if (btnClearKey) btnClearKey.classList.toggle('hidden', !tr.hasApiKey);
+            if (setTransBaseURL) setTransBaseURL.value = tr.baseURL || 'https://api.deepseek.com';
+            rebuildModelOptions(setTransModelSelect, setTransModelCustom, tr.cachedModels || [], tr.model || '');
+            if (setTransLang) setTransLang.value = tr.targetLang || 'auto';
+            if (setTransStyle) setTransStyle.value = tr.style || 'technical';
+            if (setTransPrompt) setTransPrompt.value = tr.customPrompt || '';
+            if (setTransTables) setTransTables.checked = tr.translateTables !== false;
+            if (setCacheStats) {
+                setCacheStats.textContent = `已缓存 ${tr.cacheCount || 0} 条 · 本次已译 ${tr.sessionUnits || 0} 段 (约 ${(tr.sessionTokens || 0).toLocaleString()} tokens)`;
+            }
+        }
+
+        const ak = prefs.ask || state.askConfig;
+        if (ak) {
+            state.askConfig = Object.assign({}, state.askConfig, ak);
+            settingsClearAskKeyFlag = false;
+            const reuse = ak.reuseTranslationKey !== false;
+            if (setAskReuseKey) setAskReuseKey.checked = reuse;
+            if (setAskKeyBlock) setAskKeyBlock.classList.toggle('hidden', reuse);
+            if (setAskApiKey) {
+                setAskApiKey.value = '';
+                setAskApiKey.type = 'password';
+                setAskApiKey.placeholder = ak.hasOwnApiKey
+                    ? `已配置 (${ak.maskedOwnApiKey}) — 如需更换请输入新 Key`
+                    : '输入 DeepSeek API Key (sk-...)';
+            }
+            if (btnToggleAskKeyVis) btnToggleAskKeyVis.textContent = '显示';
+            if (setAskApiKeyStatus) {
+                setAskApiKeyStatus.textContent = ak.hasOwnApiKey ? `已配置 (${ak.maskedOwnApiKey})` : '未配置';
+                setAskApiKeyStatus.classList.toggle('is-configured', Boolean(ak.hasOwnApiKey));
+            }
+            if (btnClearAskKey) btnClearAskKey.classList.toggle('hidden', !ak.hasOwnApiKey);
+            if (setAskBaseURL) setAskBaseURL.value = ak.baseURL || 'https://api.deepseek.com';
+            rebuildModelOptions(setAskModelSelect, setAskModelCustom, ak.cachedModels || [], ak.model || '');
+            if (setAskPrompt) setAskPrompt.value = ak.systemPrompt || '';
+            if (setAskContext) setAskContext.checked = ak.includeContext !== false;
+        }
+    }
+
+    function openSettings(tabName = 'general') {
+        closePopovers();
+        if (selectionToolbar) selectionToolbar.hide();
+        switchSettingsTab(tabName);
+        if (setTestStatus) {
+            setTestStatus.textContent = '';
+            setTestStatus.className = 'settings-test-status';
+        }
+        if (setAskTestStatus) {
+            setAskTestStatus.textContent = '';
+            setAskTestStatus.className = 'settings-test-status';
+        }
+        settingsPreviewBackup = {
+            theme: state.theme,
+            zoom: state.zoom,
+            pageWidth: state.pageWidth
+        };
+        populateSettingsForm({
+            theme: state.theme,
+            zoom: state.zoom,
+            pageWidth: state.pageWidth,
+            sidebarOpen: state.sidebarOpen,
+            defaultReadOnly: state.defaultReadOnly,
+            translation: state.translationConfig,
+            ask: state.askConfig
+        });
+        settingsOverlay.classList.remove('hidden');
+        sendToNative('getSettings');
+    }
+
+    function closeSettings(saved = false) {
+        settingsOverlay.classList.add('hidden');
+        if (!saved && settingsPreviewBackup) {
+            applyTheme(settingsPreviewBackup.theme, false);
+            applyZoom(settingsPreviewBackup.zoom, false);
+            applyPageWidth(settingsPreviewBackup.pageWidth, false);
+        }
+        settingsPreviewBackup = null;
+    }
+
+    settingsNavBtns.forEach(btn => {
+        btn.addEventListener('click', () => switchSettingsTab(btn.dataset.settingsTab));
+    });
+    document.querySelectorAll('.settings-theme-card').forEach(card => {
+        card.addEventListener('click', () => {
+            settingsSelectedTheme = card.dataset.settingsTheme;
+            document.querySelectorAll('.settings-theme-card').forEach(c => {
+                c.classList.toggle('is-active', c.dataset.settingsTheme === settingsSelectedTheme);
+            });
+            applyTheme(settingsSelectedTheme, false);
+        });
+    });
+    if (setFontSlider) {
+        setFontSlider.addEventListener('input', () => {
+            const px = Number(setFontSlider.value);
+            if (setFontVal) setFontVal.textContent = `${px} px`;
+            applyFontPx(px, false);
+        });
+    }
+    if (setPageWidth) {
+        setPageWidth.addEventListener('change', () => applyPageWidth(setPageWidth.value, false));
+    }
+    if (btnToggleKeyVis && setTransApiKey) {
+        btnToggleKeyVis.addEventListener('click', () => {
+            const isPwd = setTransApiKey.type === 'password';
+            setTransApiKey.type = isPwd ? 'text' : 'password';
+            btnToggleKeyVis.textContent = isPwd ? '隐藏' : '显示';
+        });
+    }
+    if (btnClearKey) {
+        btnClearKey.addEventListener('click', () => {
+            settingsClearKeyFlag = true;
+            if (setTransApiKey) {
+                setTransApiKey.value = '';
+                setTransApiKey.placeholder = '已标记清除，点击保存生效';
+            }
+            if (setApiKeyStatus) {
+                setApiKeyStatus.textContent = '待清除';
+                setApiKeyStatus.classList.remove('is-configured');
+            }
+        });
+    }
+    if (setAskReuseKey && setAskKeyBlock) {
+        setAskReuseKey.addEventListener('change', () => {
+            setAskKeyBlock.classList.toggle('hidden', setAskReuseKey.checked);
+        });
+    }
+    if (btnToggleAskKeyVis && setAskApiKey) {
+        btnToggleAskKeyVis.addEventListener('click', () => {
+            const isPwd = setAskApiKey.type === 'password';
+            setAskApiKey.type = isPwd ? 'text' : 'password';
+            btnToggleAskKeyVis.textContent = isPwd ? '隐藏' : '显示';
+        });
+    }
+    if (btnClearAskKey) {
+        btnClearAskKey.addEventListener('click', () => {
+            settingsClearAskKeyFlag = true;
+            if (setAskApiKey) {
+                setAskApiKey.value = '';
+                setAskApiKey.placeholder = '已标记清除，点击保存生效';
+            }
+            if (setAskApiKeyStatus) {
+                setAskApiKeyStatus.textContent = '待清除';
+                setAskApiKeyStatus.classList.remove('is-configured');
+            }
+        });
+    }
+    const btnResetTransPrompt = document.getElementById('btn-reset-trans-prompt');
+    if (btnResetTransPrompt && setTransPrompt) {
+        btnResetTransPrompt.addEventListener('click', () => { setTransPrompt.value = ''; });
+    }
+    const btnResetAskPrompt = document.getElementById('btn-reset-ask-prompt');
+    if (btnResetAskPrompt && setAskPrompt) {
+        btnResetAskPrompt.addEventListener('click', () => {
+            setAskPrompt.value = '';
+            showToast('已恢复默认问答提示词（保存后生效）');
+        });
+    }
+    const btnFetchTransModels = document.getElementById('btn-fetch-trans-models');
+    if (btnFetchTransModels) {
+        btnFetchTransModels.addEventListener('click', () => {
+            setTestStatus.textContent = '正在从接口拉取可用模型…';
+            setTestStatus.className = 'settings-test-status';
+            sendToNative('fetchModels', {
+                target: 'translation',
+                apiKey: setTransApiKey ? setTransApiKey.value.trim() : '',
+                baseURL: setTransBaseURL ? setTransBaseURL.value.trim() : ''
+            });
+        });
+    }
+    const btnFetchAskModels = document.getElementById('btn-fetch-ask-models');
+    if (btnFetchAskModels) {
+        btnFetchAskModels.addEventListener('click', () => {
+            setAskTestStatus.textContent = '正在从接口拉取可用模型…';
+            setAskTestStatus.className = 'settings-test-status';
+            const reuse = setAskReuseKey ? setAskReuseKey.checked : true;
+            sendToNative('fetchModels', {
+                target: 'ask',
+                apiKey: reuse
+                    ? (setTransApiKey ? setTransApiKey.value.trim() : '')
+                    : (setAskApiKey ? setAskApiKey.value.trim() : ''),
+                reuseTranslationKey: reuse,
+                baseURL: setAskBaseURL ? setAskBaseURL.value.trim() : ''
+            });
+        });
+    }
+    const btnTestTrans = document.getElementById('btn-test-trans');
+    if (btnTestTrans) {
+        btnTestTrans.addEventListener('click', () => {
+            setTestStatus.textContent = '正在测试 DeepSeek 连接…';
+            setTestStatus.className = 'settings-test-status';
+            sendToNative('testTranslationConnection', {
+                apiKey: setTransApiKey ? setTransApiKey.value.trim() : '',
+                baseURL: setTransBaseURL ? setTransBaseURL.value.trim() : '',
+                model: readModelSelector(setTransModelSelect, setTransModelCustom)
+            });
+        });
+    }
+    const btnTestAsk = document.getElementById('btn-test-ask');
+    if (btnTestAsk) {
+        btnTestAsk.addEventListener('click', () => {
+            setAskTestStatus.textContent = '正在测试问答连接…';
+            setAskTestStatus.className = 'settings-test-status';
+            const reuse = setAskReuseKey ? setAskReuseKey.checked : true;
+            sendToNative('testAskConnection', {
+                apiKey: reuse
+                    ? (setTransApiKey ? setTransApiKey.value.trim() : '')
+                    : (setAskApiKey ? setAskApiKey.value.trim() : ''),
+                reuseTranslationKey: reuse,
+                baseURL: setAskBaseURL ? setAskBaseURL.value.trim() : '',
+                model: readModelSelector(setAskModelSelect, setAskModelCustom)
+            });
+        });
+    }
+    const btnClearCache = document.getElementById('btn-clear-cache');
+    if (btnClearCache) {
+        btnClearCache.addEventListener('click', () => sendToNative('clearTranslationCache'));
+    }
+    document.getElementById('btn-settings-close').addEventListener('click', () => closeSettings(false));
+    document.getElementById('btn-settings-cancel').addEventListener('click', () => closeSettings(false));
+    settingsOverlay.addEventListener('click', (e) => {
+        if (e.target === settingsOverlay) closeSettings(false);
+    });
+    document.getElementById('btn-settings-save').addEventListener('click', () => {
+        const prevLang = state.translationConfig.targetLang;
+        const prevStyle = state.translationConfig.style;
+        const prevPrompt = state.translationConfig.customPrompt || '';
+        const prevTables = state.translationConfig.translateTables;
+        const prevModel = state.translationConfig.model;
+
+        const nextLang = setTransLang ? setTransLang.value : 'auto';
+        const nextStyle = setTransStyle ? setTransStyle.value : 'technical';
+        const nextPrompt = setTransPrompt ? setTransPrompt.value.trim() : '';
+        const nextTables = setTransTables ? setTransTables.checked : true;
+        const nextTransModel = readModelSelector(setTransModelSelect, setTransModelCustom);
+        const nextAskModel = readModelSelector(setAskModelSelect, setAskModelCustom);
+
+        sendToNative('saveSettings', {
+            theme: settingsSelectedTheme,
+            zoom: Number(setFontSlider ? setFontSlider.value : 16) / 16,
+            pageWidth: setPageWidth ? setPageWidth.value : state.pageWidth,
+            sidebarOpen: setSidebarOpenEl ? setSidebarOpenEl.checked : state.sidebarOpen,
+            defaultReadOnly: setDefaultReadOnly ? setDefaultReadOnly.checked : false,
+            translation: {
+                apiKey: setTransApiKey ? setTransApiKey.value.trim() : '',
+                clearApiKey: settingsClearKeyFlag,
+                baseURL: setTransBaseURL ? setTransBaseURL.value.trim() : 'https://api.deepseek.com',
+                model: nextTransModel,
+                targetLang: nextLang,
+                style: nextStyle,
+                customPrompt: nextPrompt,
+                translateTables: nextTables
+            },
+            ask: {
+                reuseTranslationKey: setAskReuseKey ? setAskReuseKey.checked : true,
+                apiKey: setAskApiKey ? setAskApiKey.value.trim() : '',
+                clearApiKey: settingsClearAskKeyFlag,
+                baseURL: setAskBaseURL ? setAskBaseURL.value.trim() : 'https://api.deepseek.com',
+                model: nextAskModel,
+                systemPrompt: setAskPrompt ? setAskPrompt.value.trim() : '',
+                includeContext: setAskContext ? setAskContext.checked : true
+            }
+        });
+        closeSettings(true);
+
+        if (bilingual) {
+            bilingual.setTranslateTables(nextTables);
+            if (bilingual.enabled && (prevLang !== nextLang || prevStyle !== nextStyle || prevPrompt !== nextPrompt || prevTables !== nextTables || prevModel !== nextTransModel)) {
+                bilingual.rebuildAll();
+            }
+        }
+    });
+
+    if (el.btnOpenSettings) {
+        el.btnOpenSettings.addEventListener('click', () => openSettings('general'));
+    }
+    if (el.btnBilingual && bilingual) {
+        el.btnBilingual.addEventListener('click', () => toggleBilingualMode());
+        el.btnBilingual.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            openSettings('translation');
+        });
+    }
+
+    function toggleBilingualMode() {
+        if (!bilingual) return;
+        if (editor.sourceMode) {
+            showToast('请先退出源代码模式 (⌘/) 再开启双语对照');
+            return;
+        }
+        if (!bilingual.enabled && !state.translationConfig.hasApiKey) {
+            showToast('请先配置 DeepSeek API Key');
+            openSettings('translation');
+            return;
+        }
+        bilingual.toggle();
+        showToast(bilingual.enabled ? '已开启沉浸式双语对照阅读' : '已关闭双语对照');
+    }
+
+    function setReadOnlySilent(enabled) {
+        editor.setReadOnly(enabled);
+        el.btnReadonlyFooter.classList.toggle('is-active', enabled);
+        el.btnReadonlyTop.classList.toggle('is-active', enabled);
+        el.readonlyPill.classList.toggle('hidden', !enabled);
+    }
+
+    // Mode toggles
+    function toggleSourceMode() {
+        const next = !editor.sourceMode;
+        editor.setSourceMode(next);
+        el.btnSourceMode.classList.toggle('is-active', next);
+        if (bilingual && bilingual.enabled) {
+            if (next) bilingual._teardown();
+            else bilingual.rebuildAll();
+        }
+        showToast(next ? '已切换至源代码模式' : '已切换至实时预览模式');
+    }
+
+    function toggleReadOnly() {
+        const next = !editor.readOnly;
+        editor.setReadOnly(next);
+        el.btnReadonlyFooter.classList.toggle('is-active', next);
+        el.btnReadonlyTop.classList.toggle('is-active', next);
+        el.readonlyPill.classList.toggle('hidden', !next);
+        showToast(next ? '已开启只读阅读模式' : '已切换为可编辑模式');
+    }
+
+    function toggleFocusMode() {
+        const next = !editor.focusMode;
+        editor.setFocusMode(next);
+        el.chipFocus.classList.toggle('hidden', !next);
+        showToast(next ? '专注模式已开启' : '专注模式已关闭');
+    }
+
+    function toggleTypewriterMode() {
+        const next = !editor.typewriterMode;
+        editor.setTypewriterMode(next);
+        el.chipTypewriter.classList.toggle('hidden', !next);
+        showToast(next ? '打字机模式已开启' : '打字机模式已关闭');
+    }
+
+    // ==================== Keyboard Shortcuts ====================
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !settingsOverlay.classList.contains('hidden')) {
+            e.preventDefault();
+            closeSettings(false);
+            return;
+        }
+
+        // Option+T -> Translate selected text; Option+A -> Ask AI about selected text
+        if (e.altKey && !e.metaKey && !e.ctrlKey && e.code === 'KeyT') {
+            e.preventDefault();
+            if (selectionToolbar) selectionToolbar.triggerTranslateShortcut();
+            return;
+        }
+        if (e.altKey && !e.metaKey && !e.ctrlKey && e.code === 'KeyA') {
+            e.preventDefault();
+            if (selectionToolbar) selectionToolbar.triggerAskShortcut();
+            return;
+        }
+
+        // Ctrl+Cmd+T -> Toggle immersive bilingual mode
+        if (e.metaKey && e.ctrlKey && e.key.toLowerCase() === 't') {
+            e.preventDefault();
+            toggleBilingualMode();
+            return;
+        }
+
+        if (e.key === 'F8') { e.preventDefault(); toggleFocusMode(); return; }
+        if (e.key === 'F9') { e.preventDefault(); toggleTypewriterMode(); return; }
+
+        // Browser-standard Ctrl+Tab / Ctrl+Shift+Tab tab switching
+        if (e.ctrlKey && e.key === 'Tab') {
+            e.preventDefault();
+            sendToNative(e.shiftKey ? 'prevTab' : 'nextTab');
+            return;
+        }
+
+        if (!e.metaKey) return;
+        const k = e.key.toLowerCase();
+
+        if (k === ',') { e.preventDefault(); openSettings('general'); }
+        else if (k === '/') { e.preventDefault(); toggleSourceMode(); }
+        else if (k === 't' && !e.shiftKey && !e.altKey) { e.preventDefault(); sendToNative('newTab'); }
+        else if (k === '[' && e.shiftKey) { e.preventDefault(); sendToNative('prevTab'); }
+        else if (k === ']' && e.shiftKey) { e.preventDefault(); sendToNative('nextTab'); }
+        else if (k === 'l' && e.shiftKey) { e.preventDefault(); setSidebarOpen(!state.sidebarOpen); }
+        else if (k === 'r' && e.shiftKey) { e.preventDefault(); toggleReadOnly(); }
+        else if (k === 'o' && e.shiftKey) { e.preventDefault(); openQuickOpen(); }
+        else if (k === 'f' && e.altKey) { e.preventDefault(); openFindBar(true); }
+        else if (k === 'f' && !e.shiftKey) { e.preventDefault(); openFindBar(false); }
+        else if (k === 'b' && !e.altKey) { e.preventDefault(); editor.formatInline('bold'); }
+        else if (k === 'i' && !e.ctrlKey && !e.altKey) { e.preventDefault(); editor.formatInline('italic'); }
+        else if (k === 'u' && !e.shiftKey && !e.altKey) { e.preventDefault(); editor.formatInline('underline'); }
+        else if (k === 'k') { e.preventDefault(); editor.formatInline('link'); }
+        else if (k === '`' || (k === 'e' && e.shiftKey)) { e.preventDefault(); editor.formatInline('code'); }
+        else if (k === 'x' && e.shiftKey) { e.preventDefault(); editor.formatInline('strike'); }
+        else if (k === 'h' && e.shiftKey) { e.preventDefault(); editor.formatInline('highlight'); }
+        else if (k === 'z' && e.shiftKey) { e.preventDefault(); editor.redo(); }
+        else if (k === 'z' && !e.shiftKey) {
+            if (!document.activeElement || document.activeElement.tagName !== 'TEXTAREA') {
+                e.preventDefault();
+                editor.undo();
+            }
+        }
+        else if (['1', '2', '3', '4', '5', '6'].includes(k) && !e.shiftKey && !e.altKey) {
+            e.preventDefault();
+            editor.setBlockType('h' + k);
+        }
+        else if (k === '0' && !e.altKey) { e.preventDefault(); editor.setBlockType('paragraph'); }
+        else if (k === '0' && e.altKey) { e.preventDefault(); applyFontPx(16, true); }
+        else if (k === '=' || k === '+') { e.preventDefault(); stepFontPx(1); }
+        else if (k === '-') { e.preventDefault(); stepFontPx(-1); }
+    });
+
+    // ==================== Drag & Drop Visual Feedback ====================
+    let dragDepth = 0;
+    function isFileDrag(e) {
+        if (draggedTabId) return false;
+        const types = e.dataTransfer && e.dataTransfer.types ? Array.from(e.dataTransfer.types) : [];
+        return types.includes('Files');
+    }
+    window.addEventListener('dragenter', (e) => {
+        if (!isFileDrag(e)) return;
+        e.preventDefault();
+        dragDepth++;
+        el.dropOverlay.classList.remove('hidden');
+    });
+    window.addEventListener('dragover', (e) => {
+        if (isFileDrag(e)) e.preventDefault();
+    });
+    window.addEventListener('dragleave', (e) => {
+        if (!isFileDrag(e)) return;
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) el.dropOverlay.classList.add('hidden');
+    });
+    window.addEventListener('drop', (e) => {
+        if (!isFileDrag(e)) return;
+        e.preventDefault();
+        dragDepth = 0;
+        el.dropOverlay.classList.add('hidden');
+    });
+
+    // ==================== Public API Called from Native Swift ====================
+    global.JuiceApp = {
+        setTabs(tabs) {
+            state.openTabs = Array.isArray(tabs) ? tabs : [];
+            const active = state.openTabs.find(t => t.active);
+            if (active) {
+                state.tabId = active.id;
+                state.title = active.title;
+                state.dirty = Boolean(active.dirty);
+            }
+            renderTabBar();
+        },
+
+        loadDocument(payload) {
+            state.tabId = payload.tabId || state.tabId;
+            state.filePath = payload.path || null;
+            state.baseDir = payload.baseDir || null;
+            state.title = payload.title || '未命名.md';
+            state.dirty = Boolean(payload.dirty);
+            editor.loadMarkdown(payload.content || '', true);
+            updateStats(payload.content || '');
+            el.editorScroller.scrollTop = typeof payload.scrollTop === 'number' ? payload.scrollTop : 0;
+            renderFileTree();
+            if (bilingual) bilingual.onDocumentLoaded();
+            if (payload.anchor) {
+                requestAnimationFrame(() => {
+                    editor.scrollToHeading(payload.anchor);
+                });
+            }
+        },
+
+        getTabSnapshot() {
+            return {
+                content: editor.getMarkdown(),
+                scrollTop: el.editorScroller.scrollTop || 0
+            };
+        },
+
+        scrollToAnchor(anchor) {
+            if (!anchor) return;
+            scrollSpyLockUntil = Date.now() + 600;
+            editor.scrollToHeading(anchor);
+        },
+
+        receivePaste(text) {
+            if (selectionToolbar) selectionToolbar.receivePaste(text);
+        },
+
+        receiveSettings(prefs) {
+            if (!prefs) return;
+            if (typeof prefs.defaultReadOnly === 'boolean') state.defaultReadOnly = prefs.defaultReadOnly;
+            if (prefs.translation) {
+                state.translationConfig = Object.assign({}, state.translationConfig, prefs.translation);
+                if (bilingual) bilingual.setTranslateTables(state.translationConfig.translateTables);
+            }
+            if (prefs.ask) {
+                state.askConfig = Object.assign({}, state.askConfig, prefs.ask);
+            }
+            if (!settingsOverlay.classList.contains('hidden')) {
+                populateSettingsForm(prefs);
+            }
+        },
+
+        receiveTranslationTestResult(res) {
+            if (!setTestStatus || !res) return;
+            setTestStatus.textContent = res.message || (res.ok ? '连接成功' : '连接失败');
+            setTestStatus.className = 'settings-test-status ' + (res.ok ? 'is-ok' : 'is-err');
+        },
+
+        receiveAskTestResult(res) {
+            if (!setAskTestStatus || !res) return;
+            setAskTestStatus.textContent = res.message || (res.ok ? '连接成功' : '连接失败');
+            setAskTestStatus.className = 'settings-test-status ' + (res.ok ? 'is-ok' : 'is-err');
+        },
+
+        receiveModelsList(res) {
+            if (!res) return;
+            const isAsk = res.target === 'ask';
+            const statusEl = isAsk ? setAskTestStatus : setTestStatus;
+            const selectEl = isAsk ? setAskModelSelect : setTransModelSelect;
+            const customEl = isAsk ? setAskModelCustom : setTransModelCustom;
+            if (res.ok && Array.isArray(res.models)) {
+                const currentVal = readModelSelector(selectEl, customEl);
+                const nextSelected = res.models.includes(currentVal) ? currentVal : (res.models[0] || currentVal);
+                rebuildModelOptions(selectEl, customEl, res.models, nextSelected);
+                if (isAsk) {
+                    state.askConfig.cachedModels = res.models;
+                } else {
+                    state.translationConfig.cachedModels = res.models;
+                    if (state.askConfig.reuseTranslationKey) {
+                        state.askConfig.cachedModels = res.models;
+                        const curAsk = readModelSelector(setAskModelSelect, setAskModelCustom);
+                        rebuildModelOptions(setAskModelSelect, setAskModelCustom, res.models, res.models.includes(curAsk) ? curAsk : (res.models[0] || curAsk));
+                    }
+                }
+                if (statusEl) {
+                    statusEl.textContent = `已拉取并永久保存 ${res.models.length} 个模型`;
+                    statusEl.className = 'settings-test-status is-ok';
+                }
+            } else if (statusEl) {
+                statusEl.textContent = res.message || '拉取模型列表失败';
+                statusEl.className = 'settings-test-status is-err';
+            }
+        },
+
+        onAskDelta(payload) {
+            if (selectionToolbar) selectionToolbar.onAskDelta(payload);
+        },
+
+        onAskDone(payload) {
+            if (selectionToolbar) selectionToolbar.onAskDone(payload);
+        },
+
+        onAskError(payload) {
+            if (selectionToolbar) selectionToolbar.onAskError(payload);
+        },
+
+        onSelectionTranslateDelta(payload) {
+            if (selectionToolbar) selectionToolbar.onTranslateDelta(payload);
+        },
+
+        onSelectionTranslateDone(payload) {
+            if (selectionToolbar) selectionToolbar.onTranslateDone(payload);
+        },
+
+        onSelectionTranslateError(payload) {
+            if (selectionToolbar) selectionToolbar.onTranslateError(payload);
+        },
+
+        onBilingualBatchResult(payload) {
+            if (bilingual) bilingual.onBatchResult(payload);
+        },
+
+        onBilingualBatchError(payload) {
+            if (bilingual) bilingual.onBatchError(payload);
+        },
+
+        getContent() {
+            return editor.getMarkdown();
+        },
+
+        markSaved(payload) {
+            if (payload && payload.path) state.filePath = payload.path;
+            if (payload && payload.baseDir) state.baseDir = payload.baseDir;
+            if (payload && payload.title) state.title = payload.title;
+            setDirty(false);
+            showToast('已保存');
+            renderFileTree();
+        },
+
+        setWorkspace(payload) {
+            state.workspaceRoot = payload.root || null;
+            state.workspaceName = payload.name || null;
+            state.workspaceTree = payload.tree || [];
+            state.flatFiles = flattenFiles(state.workspaceTree);
+            if (payload.recentFiles) state.recentFiles = payload.recentFiles;
+            // Auto-expand first level folders
+            state.workspaceTree.forEach(n => {
+                if (n.isDirectory) state.expandedDirs.add(n.path);
+            });
+            renderFileTree();
+        },
+
+        setRecentFiles(files) {
+            state.recentFiles = files || [];
+            renderRecentFiles();
+        },
+
+        applyPreferences(prefs) {
+            if (!prefs) return;
+            if (prefs.theme) applyTheme(prefs.theme, false);
+            if (prefs.zoom) applyZoom(prefs.zoom, false);
+            if (prefs.pageWidth) applyPageWidth(prefs.pageWidth, false);
+            if (typeof prefs.sidebarOpen === 'boolean') setSidebarOpen(prefs.sidebarOpen, false);
+            if (prefs.sidebarWidth) {
+                document.documentElement.style.setProperty('--sidebar-width', prefs.sidebarWidth + 'px');
+            }
+            if (typeof prefs.defaultReadOnly === 'boolean') {
+                state.defaultReadOnly = prefs.defaultReadOnly;
+                if (!state.initialPrefsApplied && prefs.defaultReadOnly) {
+                    setReadOnlySilent(true);
+                }
+            }
+            if (prefs.translation) {
+                state.translationConfig = Object.assign({}, state.translationConfig, prefs.translation);
+                if (bilingual) bilingual.setTranslateTables(state.translationConfig.translateTables);
+            }
+            if (prefs.ask) {
+                state.askConfig = Object.assign({}, state.askConfig, prefs.ask);
+            }
+            state.initialPrefsApplied = true;
+        },
+
+        execCommand(cmd, arg) {
+            switch (cmd) {
+                case 'openSettings': openSettings(arg || 'general'); break;
+                case 'toggleBilingualMode': toggleBilingualMode(); break;
+                case 'toggleSidebar': setSidebarOpen(!state.sidebarOpen); break;
+                case 'showFiles': setSidebarOpen(true); setSidebarTab('files'); break;
+                case 'showOutline': setSidebarOpen(true); setSidebarTab('outline'); break;
+                case 'toggleSourceMode': toggleSourceMode(); break;
+                case 'toggleReadOnly': toggleReadOnly(); break;
+                case 'toggleFocusMode': toggleFocusMode(); break;
+                case 'toggleTypewriterMode': toggleTypewriterMode(); break;
+                case 'find': openFindBar(false); break;
+                case 'replace': openFindBar(true); break;
+                case 'quickOpen': openQuickOpen(); break;
+                case 'setTheme': applyTheme(arg); break;
+                case 'setPageWidth': applyPageWidth(arg); break;
+                case 'zoomIn': stepFontPx(1); break;
+                case 'zoomOut': stepFontPx(-1); break;
+                case 'zoomReset': applyFontPx(16, true); break;
+                case 'undo': editor.undo(); break;
+                case 'redo': editor.redo(); break;
+                case 'format': editor.formatInline(arg); break;
+                case 'block': editor.setBlockType(arg); break;
+                case 'insertImage': editor.insertRawAtCursor(`![${arg.alt || 'image'}](${arg.src})`); break;
+                case 'copyAsMarkdown':
+                    editor._copyText(editor.getMarkdown());
+                    showToast('已复制全文 Markdown');
+                    break;
+                case 'copyAsHtml': {
+                    const res = global.CarbonMarkdown.renderDocument(editor.getMarkdown(), { resolveAssetUrl });
+                    editor._copyText(res.html);
+                    showToast('已复制渲染后的 HTML');
+                    break;
+                }
+                case 'showToast': showToast(arg || ''); break;
+            }
+        },
+
+        exportStandaloneHTML() {
+            const md = editor.getMarkdown();
+            const res = global.CarbonMarkdown.renderDocument(md, { resolveAssetUrl: u => u });
+            const computed = getComputedStyle(document.documentElement);
+            const vars = [
+                '--bg-color', '--text-color', '--heading-color', '--muted-color',
+                '--accent-color', '--border-color', '--heading-border', '--code-bg',
+                '--code-inline-bg', '--code-border', '--code-text', '--blockquote-border',
+                '--blockquote-bg', '--blockquote-text', '--table-border',
+                '--table-header-bg', '--table-stripe', '--mark-bg', '--mark-text',
+                '--font-body', '--font-heading', '--font-mono', '--base-font-size', '--zoom-scale',
+                '--line-height', '--content-max-width', '--page-width', '--hl-kw', '--hl-str',
+                '--hl-num', '--hl-com', '--hl-fn', '--hl-type', '--hl-attr', '--hl-tag', '--hl-meta'
+            ].map(v => `${v}: ${computed.getPropertyValue(v).trim()};`).filter(line => !line.endsWith(': ;')).join('\n');
+
+            const title = global.CarbonMarkdown.escapeHtml(state.title.replace(/\.md$/i, ''));
+            return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>${title}</title>
+<style>
+:root { ${vars} }
+body { margin: 0; background: var(--bg-color); color: var(--text-color); font-family: var(--font-body); font-size: calc(var(--base-font-size) * var(--zoom-scale, 1)); line-height: var(--line-height); -webkit-font-smoothing: antialiased; }
+article { max-width: var(--page-width, var(--content-max-width)); margin: 0 auto; padding: 48px 36px 80px; }
+h1,h2,h3,h4,h5,h6 { font-family: var(--font-heading); color: var(--heading-color); margin: 1.35em 0 0.6em; }
+h1 { font-size: 2em; border-bottom: 1px solid var(--heading-border); padding-bottom: 0.28em; }
+h2 { font-size: 1.5em; border-bottom: 1px solid var(--heading-border); padding-bottom: 0.22em; }
+a { color: var(--accent-color); text-decoration: none; }
+code { font-family: var(--font-mono); font-size: 0.88em; background: var(--code-inline-bg); padding: 0.14em 0.36em; border-radius: 4px; }
+pre { background: var(--code-bg); border: 1px solid var(--code-border); border-radius: 6px; padding: 14px; overflow-x: auto; }
+pre code { background: transparent; padding: 0; }
+blockquote { margin: 1em 0; padding: 0.3em 1.1em; border-left: 3.5px solid var(--blockquote-border); background: var(--blockquote-bg); color: var(--blockquote-text); }
+table { width: 100%; border-collapse: collapse; margin: 1.1em 0; }
+th, td { border: 1px solid var(--table-border); padding: 8px 12px; }
+th { background: var(--table-header-bg); }
+tbody tr:nth-child(even) { background: var(--table-stripe); }
+img { max-width: 100%; border-radius: 6px; }
+hr { border: none; border-top: 1.5px solid var(--border-color); margin: 1.8em 0; }
+.md-fences-header, .md-code-gutter { display: none; }
+.hl-keyword { color: var(--hl-kw); font-weight: 500; }
+.hl-string { color: var(--hl-str); }
+.hl-number { color: var(--hl-num); }
+.hl-comment { color: var(--hl-com); font-style: italic; }
+.hl-func { color: var(--hl-fn); }
+.hl-type { color: var(--hl-type); }
+.hl-attr { color: var(--hl-attr); }
+.hl-tag { color: var(--hl-tag); }
+</style>
+</head>
+<body><article>${res.html}</article></body>
+</html>`;
+        }
+    };
+
+    // Signal native Swift host that WebView DOM is ready
+    sendToNative('ready');
+})(window);

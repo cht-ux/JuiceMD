@@ -1,0 +1,379 @@
+import JuiceMDCore
+import Foundation
+import JavaScriptCore
+import XCTest
+
+final class JuiceMDTests: XCTestCase {
+    private var tempDir: URL!
+
+    override func setUpWithError() throws {
+        tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("JuiceMDTests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    // MARK: - Swift Core Tests
+    func testDocumentLoadSaveAndBOMStripping() throws {
+        let fileURL = tempDir.appendingPathComponent("note.md")
+        let bomContent = "\u{FEFF}# 你好 JuiceMD\n\n测试正文"
+        try bomContent.write(to: fileURL, atomically: true, encoding: .utf8)
+
+        let doc = DocumentModel()
+        let loaded = try doc.load(from: fileURL)
+        XCTAssertEqual(loaded, "# 你好 JuiceMD\n\n测试正文")
+        XCTAssertEqual(doc.title, "note.md")
+        XCTAssertFalse(doc.isDirty)
+
+        let updated = "# 更新后的标题\n\n新段落"
+        let savedURL = try doc.save(content: updated)
+        XCTAssertEqual(savedURL, fileURL)
+        XCTAssertEqual(try String(contentsOf: fileURL, encoding: .utf8), updated)
+    }
+
+    func testResolveLocalAssetURL() throws {
+        let imgDir = tempDir.appendingPathComponent("images")
+        try FileManager.default.createDirectory(at: imgDir, withIntermediateDirectories: true)
+        let imgFile = imgDir.appendingPathComponent("diagram 1.png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: imgFile)
+
+        let resolvedRel = DocumentModel.resolveLocalAssetURL(src: "./images/diagram%201.png", baseDir: tempDir.path)
+        XCTAssertEqual(resolvedRel?.standardizedFileURL, imgFile.standardizedFileURL)
+
+        let resolvedAbs = DocumentModel.resolveLocalAssetURL(src: imgFile.path, baseDir: "")
+        XCTAssertEqual(resolvedAbs?.standardizedFileURL, imgFile.standardizedFileURL)
+
+        let missing = DocumentModel.resolveLocalAssetURL(src: "./images/missing.png", baseDir: tempDir.path)
+        XCTAssertNil(missing)
+    }
+
+    func testWorkspaceTreeScanningAndFiltering() throws {
+        let sub = tempDir.appendingPathComponent("docs")
+        let hidden = tempDir.appendingPathComponent(".git")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: hidden, withIntermediateDirectories: true)
+
+        try "# Root".write(to: tempDir.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+        try "# Nested".write(to: sub.appendingPathComponent("guide.markdown"), atomically: true, encoding: .utf8)
+        try "ignored".write(to: tempDir.appendingPathComponent("binary.bin"), atomically: true, encoding: .utf8)
+        try "hidden".write(to: hidden.appendingPathComponent("secret.md"), atomically: true, encoding: .utf8)
+
+        let ws = WorkspaceModel(rootURL: tempDir)
+        let tree = ws.scanTree()
+
+        // Expect 'docs' folder first, then 'README.md'; '.git' and 'binary.bin' excluded
+        XCTAssertEqual(tree.count, 2)
+        XCTAssertTrue(tree[0].isDirectory)
+        XCTAssertEqual(tree[0].name, "docs")
+        XCTAssertEqual(tree[0].children?.map(\.name), ["guide.markdown"])
+        XCTAssertFalse(tree[1].isDirectory)
+        XCTAssertEqual(tree[1].name, "README.md")
+    }
+
+    func testCreateAndRenameMarkdownFile() throws {
+        let created = try WorkspaceModel.createMarkdownFile(in: tempDir, name: "架构笔记")
+        XCTAssertEqual(created.lastPathComponent, "架构笔记.md")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: created.path))
+        let content = try String(contentsOf: created, encoding: .utf8)
+        XCTAssertTrue(content.hasPrefix("# 架构笔记"))
+
+        let renamed = try WorkspaceModel.renameItem(at: created, newName: "系统设计.md")
+        XCTAssertEqual(renamed.lastPathComponent, "系统设计.md")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: renamed.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: created.path))
+    }
+
+    // MARK: - JavaScriptCore Engine Tests (Markdown, Syntax, Math, Mermaid)
+    private func makeJSContext() throws -> JSContext {
+        let ctx = JSContext()!
+        var jsError: String?
+        ctx.exceptionHandler = { _, exc in
+            jsError = exc?.toString()
+        }
+        ctx.evaluateScript("var window = this;")
+
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // JuiceMDTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // project root
+            .appendingPathComponent("Sources/JuiceMD/Resources/js")
+
+        for file in ["syntax-highlight.js", "math-renderer.js", "mermaid-renderer.js", "markdown-parser.js", "selection-toolbar.js"] {
+            let src = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)
+            ctx.evaluateScript(src)
+            if let err = jsError {
+                XCTFail("JS load error in \(file): \(err)")
+            }
+        }
+        return ctx
+    }
+
+    func testMarkdownParserAndTyporaExtensions() throws {
+        let ctx = try makeJSContext()
+        let sample = """
+        ---
+        title: Test
+        ---
+
+        # 主标题
+
+        [TOC]
+
+        这是 **加粗**、*斜体*、==高亮==、~~删除~~、`code` 和 $x^2 + y^2 = z^2$。
+
+        > [!TIP]
+        > 这是一条提示块。
+
+        - [x] 已完成任务
+        - [ ] 未完成任务
+
+        | 列A | 列B |
+        | :--- | ---: |
+        | 1 | 2 |
+
+        ```swift
+        let x = 42
+        ```
+
+        $$
+        \\frac{a+b}{c}
+        $$
+
+        ```mermaid
+        flowchart TD
+            A[开始] --> B{判断}
+            B -->|是| C[结束]
+        ```
+        """
+
+        ctx.setObject(sample, forKeyedSubscript: "SAMPLE" as NSString)
+        let html = ctx.evaluateScript("CarbonMarkdown.renderDocument(SAMPLE, {}).html")!.toString()!
+        let outlineCount = ctx.evaluateScript("CarbonMarkdown.renderDocument(SAMPLE, {}).outline.length")!.toInt32()
+        let words = ctx.evaluateScript("CarbonMarkdown.computeStats(SAMPLE).words")!.toInt32()
+
+        XCTAssertEqual(outlineCount, 1)
+        XCTAssertGreaterThan(words, 20)
+        XCTAssertTrue(html.contains("md-meta-block"), "YAML frontmatter should render")
+        XCTAssertTrue(html.contains("<h1"), "Heading should render")
+        XCTAssertTrue(html.contains("md-toc"), "TOC should render")
+        XCTAssertTrue(html.contains("data-toc-target=\"主标题\""), "TOC links must use data-toc-target")
+        XCTAssertFalse(html.contains("<a href=\"#主标题\" data-heading-id="), "TOC links must not collide with heading data-heading-id")
+        XCTAssertTrue(html.contains("<strong>加粗</strong>"), "Bold should render")
+        XCTAssertTrue(html.contains("<mark>高亮</mark>"), "Highlight should render")
+        XCTAssertTrue(html.contains("md-callout-tip"), "Callout alert should render")
+        XCTAssertTrue(html.contains("md-task-checkbox"), "Task checkboxes should render")
+        XCTAssertTrue(html.contains("<table>"), "GFM table should render")
+        XCTAssertTrue(html.contains("hl-keyword"), "Swift syntax highlight should render")
+        XCTAssertTrue(html.contains("m-frac"), "LaTeX fraction should render")
+        XCTAssertTrue(html.contains("carbon-mermaid-svg"), "Mermaid SVG flowchart should render")
+    }
+
+    func testSyntaxHighlighterAndXSSSanitization() throws {
+        let ctx = try makeJSContext()
+        let dangerous = "[click](javascript:alert(1)) and <script>alert(1)</script> and **ok**"
+        ctx.setObject(dangerous, forKeyedSubscript: "DANGER" as NSString)
+        let html = ctx.evaluateScript("CarbonMarkdown.renderInline(DANGER, {})")!.toString()!
+        XCTAssertFalse(html.contains("javascript:"), "javascript: links must be blocked")
+        XCTAssertFalse(html.contains("<script>"), "script tags must be escaped/stripped")
+        XCTAssertTrue(html.contains("<strong>ok</strong>"))
+    }
+
+    func testLinksAnchorsReferenceLinksAndHTMLAnchors() throws {
+        let ctx = try makeJSContext()
+        let md = """
+        # 1. 安装指南
+
+        [跳到安装指南](#1. 安装指南)
+        [参考链接][ref1]
+        直接链接：https://example.com/docs_(v2)
+        <a href="#1-安装指南">HTML 锚点</a>
+
+        [ref1]: https://juicemd.dev "JuiceMD"
+        """
+        ctx.setObject(md, forKeyedSubscript: "MD_LINKS" as NSString)
+        let html = ctx.evaluateScript("CarbonMarkdown.renderDocument(MD_LINKS, {}).html")!.toString()!
+
+        XCTAssertTrue(html.contains("data-href=\"#1. 安装指南\""), "Anchor link with spaces should parse")
+        XCTAssertTrue(html.contains("data-href=\"https://juicemd.dev\""), "Reference-style link should resolve")
+        XCTAssertTrue(html.contains("data-href=\"https://example.com/docs_(v2)\""), "Bare URL with parens should autolink")
+        XCTAssertTrue(html.contains("class=\"md-link\" data-href=\"#1-安装指南\""), "Inline HTML anchor should be preserved and tagged")
+    }
+
+    func testInlineStyleMergingToggleAndClearFormatting() throws {
+        let ctx = try makeJSContext()
+
+        // 1. Merge multiple styles into one clean <span> instead of nesting
+        let s1 = ctx.evaluateScript("CarbonStyle.applySpanStyle('重点', { color: '#e5484d' })")!.toString()!
+        XCTAssertEqual(s1, "<span style=\"color:#e5484d\">重点</span>")
+
+        let s2 = ctx.evaluateScript("CarbonStyle.applySpanStyle('\(s1)', { 'background-color': '#fff3a3', 'font-size': '20px' })")!.toString()!
+        XCTAssertTrue(s2.contains("color:#e5484d"))
+        XCTAssertTrue(s2.contains("background-color:#fff3a3"))
+        XCTAssertTrue(s2.contains("font-size:20px"))
+        XCTAssertEqual(s2.components(separatedBy: "<span").count - 1, 1, "Must keep single merged <span>")
+
+        // 2. Removing all properties cleanly unwraps <span>
+        let s3 = ctx.evaluateScript("CarbonStyle.applySpanStyle(CarbonStyle.applySpanStyle('重点', { color: '#e5484d' }), { color: '' })")!.toString()!
+        XCTAssertEqual(s3, "重点")
+
+        // 3. Toggle wrap & clear formatting
+        let boldOn = ctx.evaluateScript("CarbonStyle.toggleWrap('hello', '**', '**')")!.toString()!
+        XCTAssertEqual(boldOn, "**hello**")
+        let boldOff = ctx.evaluateScript("CarbonStyle.toggleWrap('**hello**', '**', '**')")!.toString()!
+        XCTAssertEqual(boldOff, "hello")
+
+        let cleared = ctx.evaluateScript("CarbonStyle.clearFormatting('<span style=\"color:#e5484d\"><u>**重要**</u></span>')")!.toString()!
+        XCTAssertEqual(cleared, "重要")
+
+        // 4. Smart wrapper expansion in locateInBlockRaw
+        let locSlice = ctx.evaluateScript("CarbonStyle.locateInBlockRaw('前缀 <span style=\"color:#e5484d\">目标</span> 后缀', '目标', 0, 'span').slice")!.toString()!
+        XCTAssertEqual(locSlice, "<span style=\"color:#e5484d\">目标</span>")
+
+        // 5. CSS sanitizer keeps safe styles and strips dangerous url()/expression()
+        let safeRender = ctx.evaluateScript("CarbonMarkdown.renderInline('<span style=\"color:#e5484d;background-image:url(x);font-size:20px\">测试</span>', {})")!.toString()!
+        XCTAssertTrue(safeRender.contains("color:#e5484d"))
+        XCTAssertTrue(safeRender.contains("font-size:20px"))
+        XCTAssertFalse(safeRender.contains("url("))
+    }
+
+    func testTabManagerLifecycleDedupReorderAndDisambiguation() throws {
+        let tm = TabManager()
+
+        // 1. Welcome placeholder gets cleanly replaced by first opened file
+        let welcome = tm.newUntitledTab(content: "# Welcome", isWelcomePlaceholder: true)
+        XCTAssertEqual(tm.tabs.count, 1)
+        XCTAssertEqual(tm.activeTabID, welcome.id)
+
+        let dirA = tempDir.appendingPathComponent("alpha")
+        let dirB = tempDir.appendingPathComponent("beta")
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        let fileA = dirA.appendingPathComponent("README.md")
+        let fileB = dirB.appendingPathComponent("README.md")
+        try "# Alpha".write(to: fileA, atomically: true, encoding: .utf8)
+        try "# Beta".write(to: fileB, atomically: true, encoding: .utf8)
+
+        let docA = DocumentModel()
+        _ = try docA.load(from: fileA)
+        let resA = tm.openFileTab(url: fileA, loadedDoc: docA)
+        XCTAssertFalse(resA.reusedExisting)
+        XCTAssertEqual(tm.tabs.count, 1, "Placeholder tab should be replaced cleanly")
+
+        // 2. Opening second file appends a new browser tab
+        let docB = DocumentModel()
+        _ = try docB.load(from: fileB)
+        let resB = tm.openFileTab(url: fileB, loadedDoc: docB)
+        XCTAssertFalse(resB.reusedExisting)
+        XCTAssertEqual(tm.tabs.count, 2)
+        XCTAssertEqual(tm.activeTabID, resB.tab.id)
+
+        // 3. Duplicate filenames auto-disambiguate with parent directory name
+        let descs = tm.descriptors()
+        XCTAssertEqual(descs[0].disambiguator, "alpha")
+        XCTAssertEqual(descs[1].disambiguator, "beta")
+
+        // 4. Re-opening fileA switches to existing tab without duplicating
+        let docA2 = DocumentModel()
+        _ = try docA2.load(from: fileA)
+        let resA2 = tm.openFileTab(url: fileA, loadedDoc: docA2)
+        XCTAssertTrue(resA2.reusedExisting)
+        XCTAssertEqual(tm.tabs.count, 2)
+        XCTAssertEqual(tm.activeTabID, resA.tab.id)
+
+        // 5. Reordering tabs & relative cycling
+        tm.reorderTab(fromID: resB.tab.id, toIndex: 0)
+        XCTAssertEqual(tm.tabs.map(\.id), [resB.tab.id, resA.tab.id])
+        _ = tm.selectRelative(offset: 1)
+        XCTAssertEqual(tm.activeTabID, resB.tab.id)
+
+        // 6. Closing active tab selects neighbor
+        let remaining = tm.closeTab(id: resB.tab.id)
+        XCTAssertEqual(remaining?.id, resA.tab.id)
+        XCTAssertEqual(tm.tabs.count, 1)
+    }
+
+    func testTranslationCacheAndPromptBatchParsing() throws {
+        // 1. Persistent cache store, lookup, and clear
+        let cacheFile = tempDir.appendingPathComponent("cache.json")
+        let cache = TranslationCache(fileURL: cacheFile, maxEntries: 3)
+        cache.set(text: "Hello world", translation: "你好世界", targetLang: "zh-CN", style: "technical", model: "deepseek-chat")
+        XCTAssertEqual(cache.get(text: "Hello world", targetLang: "zh-CN", style: "technical", model: "deepseek-chat"), "你好世界")
+        XCTAssertEqual(cache.count, 1)
+
+        // Reload from disk verifies persistence
+        let cache2 = TranslationCache(fileURL: cacheFile, maxEntries: 3)
+        XCTAssertEqual(cache2.get(text: "Hello world", targetLang: "zh-CN", style: "technical", model: "deepseek-chat"), "你好世界")
+
+        cache2.clear()
+        XCTAssertEqual(cache2.count, 0)
+
+        // 2. Auto language detection & skip non-natural-language strings
+        XCTAssertEqual(TranslationPromptBuilder.detectAutoTargetLanguage(for: "Use `API` with JSON"), "简体中文")
+        XCTAssertEqual(TranslationPromptBuilder.detectAutoTargetLanguage(for: "这是一个测试段落"), "English")
+        XCTAssertTrue(TranslationPromptBuilder.shouldSkipTranslation("`let x = 1`"))
+        XCTAssertTrue(TranslationPromptBuilder.shouldSkipTranslation("12345"))
+        XCTAssertFalse(TranslationPromptBuilder.shouldSkipTranslation("Use `API` for **fast** rendering"))
+
+        // 3. Batch prompt preserves inline Markdown & acronyms and parses delimited output cleanly
+        let items = [
+            TranslationBatchItem(id: "b0_p", text: "Use `API` and $E=mc^2$."),
+            TranslationBatchItem(id: "b1_td0_0", text: "**Fast** [docs](https://example.com)")
+        ]
+        let (sys, user) = TranslationPromptBuilder.buildBatchMessages(items: items, targetLang: "auto", style: "technical")
+        XCTAssertTrue(sys.contains("行内代码"))
+        XCTAssertTrue(sys.contains("英文简写"))
+        XCTAssertTrue(user.contains("<<<b0_p>>>"))
+        XCTAssertTrue(user.contains("<<<b1_td0_0>>>"))
+
+        let simulatedResponse = """
+        ```
+        <<<b0_p>>>
+        使用 `API` 与 $E=mc^2$。
+
+        <<<b1_td0_0>>>
+        **快速** [文档](https://example.com)
+        ```
+        """
+        let parsed = TranslationPromptBuilder.parseBatchResponse(simulatedResponse, expectedIDs: ["b0_p", "b1_td0_0"])
+        XCTAssertEqual(parsed["b0_p"], "使用 `API` 与 $E=mc^2$。")
+        XCTAssertEqual(parsed["b1_td0_0"], "**快速** [文档](https://example.com)")
+
+        // 4. Custom translation prompt affects both cache key & system prompt
+        let k1 = TranslationCache.makeKey(text: "Agent", targetLang: "zh-CN", style: "technical", model: "deepseek-chat", customPrompt: "")
+        let k2 = TranslationCache.makeKey(text: "Agent", targetLang: "zh-CN", style: "technical", model: "deepseek-chat", customPrompt: "把 Agent 译为智能体")
+        XCTAssertNotEqual(k1, k2, "Changing custom prompt must generate a distinct cache key")
+        let (selSys, _) = TranslationPromptBuilder.buildSelectionMessages(text: "Agent", targetLang: "zh-CN", style: "technical", customPrompt: "把 Agent 译为智能体")
+        XCTAssertTrue(selSys.contains("把 Agent 译为智能体"))
+
+        // 5. AskPromptBuilder supports custom system prompt, context, and multi-turn history
+        let firstTurn = AskPromptBuilder.buildMessages(
+            selectedText: "let x = 1",
+            question: "解释这行代码",
+            history: [],
+            systemPrompt: "用极简风格回答",
+            docTitle: "Swift.md",
+            surroundingContext: "变量声明示例"
+        )
+        XCTAssertEqual(firstTurn.count, 2)
+        XCTAssertEqual(firstTurn[0]["content"], "用极简风格回答")
+        XCTAssertTrue(firstTurn[1]["content"]?.contains("Swift.md") == true)
+        XCTAssertTrue(firstTurn[1]["content"]?.contains("let x = 1") == true)
+
+        let followUp = AskPromptBuilder.buildMessages(
+            selectedText: "let x = 1",
+            question: "那 var 呢？",
+            history: [
+                ["role": "user", "content": "解释 let x = 1"],
+                ["role": "assistant", "content": "定义常量 x"]
+            ],
+            systemPrompt: "",
+            docTitle: nil,
+            surroundingContext: nil
+        )
+        XCTAssertEqual(followUp.count, 4)
+        XCTAssertEqual(followUp[0]["content"], AskPromptBuilder.defaultSystemPrompt)
+        XCTAssertEqual(followUp[3]["content"], "那 var 呢？")
+    }
+}

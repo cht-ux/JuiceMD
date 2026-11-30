@@ -1,0 +1,525 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="github">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JuiceMD</title>
+    <link rel="stylesheet" href="css/themes.css">
+    <link rel="stylesheet" href="css/base.css">
+</head>
+<body class="sidebar-open">
+    <div id="app">
+        <!-- Left Sidebar (Typora Files + Outline) -->
+        <aside id="sidebar" aria-label="侧边栏">
+            <div class="sidebar-drag-bar" data-window-drag="true"></div>
+            <div class="sidebar-tabs" role="tablist">
+                <button type="button" class="sidebar-tab is-active" data-tab="files" role="tab" aria-selected="true">文件</button>
+                <button type="button" class="sidebar-tab" data-tab="outline" role="tab" aria-selected="false">大纲</button>
+            </div>
+
+            <!-- Files Pane -->
+            <div id="pane-files" class="sidebar-pane is-active">
+                <div class="sidebar-folder-bar">
+                    <span id="workspace-name" class="workspace-name" title="当前文件夹">未打开文件夹</span>
+                    <div class="folder-actions">
+                        <button type="button" class="icon-btn" id="btn-open-folder" title="打开文件夹 (⌥⌘O)">
+                            <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M1.5 3.5A1.5 1.5 0 013 2h3.17a1.5 1.5 0 011.06.44l.83.83c.28.28.66.44 1.06.44H13A1.5 1.5 0 0114.5 5.2v7.3A1.5 1.5 0 0113 14H3a1.5 1.5 0 01-1.5-1.5v-9z" stroke="currentColor" stroke-width="1.25"/></svg>
+                        </button>
+                        <button type="button" class="icon-btn" id="btn-new-file" title="新建 Markdown 文件">
+                            <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M8 3v10M3 8h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                        </button>
+                        <button type="button" class="icon-btn" id="btn-refresh-tree" title="刷新目录">
+                            <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M13.5 8a5.5 5.5 0 11-1.4-3.68M13.5 2.5v2.8h-2.8" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                        </button>
+                    </div>
+                </div>
+                <div class="sidebar-search-wrap">
+                    <svg class="search-icon" width="13" height="13" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.8" stroke="currentColor" stroke-width="1.3"/><path d="M10.7 10.7L14 14" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+                    <input id="file-filter" type="text" placeholder="搜索文件..." autocomplete="off" spellcheck="false">
+                    <button type="button" id="btn-clear-filter" class="clear-filter-btn hidden" title="清除">×</button>
+                </div>
+                <div id="file-tree-container" class="sidebar-scroll">
+                    <div id="file-tree"></div>
+                    <div id="recent-files-section" class="recent-section hidden">
+                        <div class="section-label">最近打开</div>
+                        <div id="recent-files-list"></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Outline Pane -->
+            <div id="pane-outline" class="sidebar-pane">
+                <div id="outline-list" class="sidebar-scroll outline-list"></div>
+            </div>
+        </aside>
+
+        <!-- Resizer -->
+        <div id="sidebar-resizer" title="拖拽调整侧边栏宽度"></div>
+
+        <!-- Main Editor Area -->
+        <main id="main">
+            <!-- Browser-Style Document Tab Bar & Unified macOS Titlebar -->
+            <header id="titlebar" class="browser-tabbar" data-window-drag="true">
+                <div class="titlebar-left-spacer" data-window-drag="true"></div>
+                <div class="tab-strip-shell" data-window-drag="true">
+                    <div id="tab-strip" class="tab-strip" role="tablist" data-window-drag="true"></div>
+                    <button type="button" class="tab-new-btn" id="btn-new-tab" title="新建标签页 (⌘T)">
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
+                    </button>
+                </div>
+                <div class="tabbar-drag-filler" data-window-drag="true"></div>
+                <div class="titlebar-right">
+                    <span id="readonly-pill" class="readonly-pill hidden">只读</span>
+                    <button type="button" class="tb-btn" id="btn-quick-open" title="快速打开 (⌘⇧O)">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.8" stroke="currentColor" stroke-width="1.3"/><path d="M10.7 10.7L14 14" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+                    </button>
+                    <button type="button" class="tb-btn" id="btn-theme-toggle" title="切换主题">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.3"/><path d="M8 2.5a5.5 5.5 0 010 11V2.5z" fill="currentColor"/></svg>
+                    </button>
+                    <button type="button" class="tb-btn" id="btn-readonly-top" title="切换只读阅读模式 (⌘⇧R)">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2 8s2.4-4 6-4 6 4 6 4-2.4 4-6 4-6-4-6-4z" stroke="currentColor" stroke-width="1.25"/><circle cx="8" cy="8" r="1.8" stroke="currentColor" stroke-width="1.25"/></svg>
+                    </button>
+                </div>
+            </header>
+
+            <!-- Floating Find & Replace Bar (Typora Style) -->
+            <div id="find-bar" class="find-bar hidden" role="dialog" aria-label="查找和替换">
+                <div class="find-row">
+                    <button type="button" id="btn-toggle-replace" class="find-icon-btn" title="展开替换">▸</button>
+                    <input id="find-input" type="text" placeholder="查找..." autocomplete="off" spellcheck="false">
+                    <span id="find-count" class="find-count">0/0</span>
+                    <button type="button" id="btn-find-case" class="find-opt-btn" title="区分大小写">Aa</button>
+                    <button type="button" id="btn-find-regex" class="find-opt-btn" title="正则表达式">.*</button>
+                    <button type="button" id="btn-find-prev" class="find-icon-btn" title="上一个 (⇧↩)">↑</button>
+                    <button type="button" id="btn-find-next" class="find-icon-btn" title="下一个 (↩)">↓</button>
+                    <button type="button" id="btn-find-close" class="find-icon-btn" title="关闭 (Esc)">×</button>
+                </div>
+                <div id="replace-row" class="find-row replace-row hidden">
+                    <span class="find-spacer"></span>
+                    <input id="replace-input" type="text" placeholder="替换为..." autocomplete="off" spellcheck="false">
+                    <button type="button" id="btn-replace-one" class="find-text-btn">替换</button>
+                    <button type="button" id="btn-replace-all" class="find-text-btn">全部替换</button>
+                </div>
+            </div>
+
+            <!-- Live Preview WYSIWYG Scroller -->
+            <div id="editor-scroller" class="editor-scroller">
+                <article id="write" class="typora-write"></article>
+            </div>
+
+            <!-- Source Code Mode View -->
+            <div id="source-view" class="source-view hidden">
+                <div id="source-gutter" class="source-gutter" aria-hidden="true"></div>
+                <textarea id="source-textarea" class="source-textarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="输入 Markdown 源码..."></textarea>
+            </div>
+
+            <!-- Bottom Status Bar (Typora Signature Footer) -->
+            <footer id="footer">
+                <div class="footer-left">
+                    <button type="button" class="footer-btn" id="btn-toggle-sidebar" title="显示/隐藏侧边栏 (⌘⇧L)">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="1.75" y="2.5" width="12.5" height="11" rx="1.8" stroke="currentColor" stroke-width="1.25"/><path d="M5.75 2.5v11" stroke="currentColor" stroke-width="1.25"/></svg>
+                    </button>
+                    <button type="button" class="footer-btn" id="btn-source-mode" title="源代码模式 (⌘/)">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M5.2 4.5L2 8l3.2 3.5M10.8 4.5L14 8l-3.2 3.5M9 3.5L7 12.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    </button>
+                    <button type="button" class="footer-btn" id="btn-readonly-footer" title="只读阅读模式 (⌘⇧R)">
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><rect x="3.2" y="7" width="9.6" height="6.8" rx="1.4" stroke="currentColor" stroke-width="1.25"/><path d="M5.4 7V5a2.6 2.6 0 015.2 0v2" stroke="currentColor" stroke-width="1.25"/></svg>
+                    </button>
+                    <button type="button" class="footer-btn" id="btn-open-settings" title="应用设置 (⌘,)">
+                        <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.25"/><path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg>
+                    </button>
+                    <span id="status-toast" class="status-toast"></span>
+                </div>
+                <div class="footer-right">
+                    <button type="button" class="footer-chip hidden" id="chip-focus" title="点击关闭专注模式 (F8)">专注模式</button>
+                    <button type="button" class="footer-chip hidden" id="chip-typewriter" title="点击关闭打字机模式 (F9)">打字机</button>
+                    <button type="button" class="footer-text-btn footer-bilingual-btn" id="btn-bilingual" title="沉浸式双语对照阅读 (⌃⌘T，右键打开翻译设置)">
+                        <span class="bilingual-badge">译</span>
+                        <span id="bilingual-label">双语</span>
+                    </button>
+                    <div class="footer-font-group">
+                        <button type="button" class="footer-mini-btn" id="btn-footer-font-dec" title="缩小字体 (⌘-)">A-</button>
+                        <button type="button" class="footer-text-btn footer-font-btn" id="btn-font-size" title="调整字体大小（点击展开预设与滑块，右键重置）">
+                            <span id="font-size-label">16px</span>
+                        </button>
+                        <button type="button" class="footer-mini-btn" id="btn-footer-font-inc" title="放大字体 (⌘=)">A+</button>
+                    </div>
+                    <button type="button" class="footer-text-btn footer-width-btn" id="btn-page-width" title="调整页面宽度（点击展开，右键快速切换）">
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none"><path d="M2 8h12M4.5 5.5L2 8l2.5 2.5M11.5 5.5L14 8l-2.5 2.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                        <span id="page-width-label">标准</span>
+                    </button>
+                    <button type="button" class="footer-text-btn" id="btn-footer-theme" title="切换主题">GitHub</button>
+                    <button type="button" class="footer-text-btn" id="btn-word-count" title="文档字数统计">0 词</button>
+                </div>
+            </footer>
+        </main>
+    </div>
+
+    <!-- Font Size Popover (Bottom-Right Quick Adjust) -->
+    <div id="font-size-popover" class="popover font-size-popover hidden">
+        <div class="popover-header-row">
+            <span class="popover-title">字体大小</span>
+            <span id="font-size-readout" class="width-readout">16 px</span>
+        </div>
+        <div class="width-presets">
+            <button type="button" class="width-preset-btn font-preset-btn" data-font-px="14">小</button>
+            <button type="button" class="width-preset-btn font-preset-btn" data-font-px="16">标准</button>
+            <button type="button" class="width-preset-btn font-preset-btn" data-font-px="18">大</button>
+            <button type="button" class="width-preset-btn font-preset-btn" data-font-px="21">超大</button>
+        </div>
+        <div class="width-slider-row">
+            <input id="font-size-slider" type="range" min="12" max="28" step="1" value="16" aria-label="自定义字体大小">
+        </div>
+        <div class="width-slider-ticks">
+            <span>12px</span>
+            <span>16px</span>
+            <span>22px</span>
+            <span>28px</span>
+        </div>
+        <div class="popover-hint-row">
+            <span>⌘- / ⌘= 缩放 · ⌥⌘0 重置</span>
+            <button type="button" id="btn-font-reset" class="link-reset-btn">重置</button>
+        </div>
+    </div>
+
+    <!-- Page Width Popover (Bottom-Right Quick Adjust) -->
+    <div id="width-popover" class="popover width-popover hidden">
+        <div class="popover-header-row">
+            <span class="popover-title">页面宽度</span>
+            <span id="width-readout" class="width-readout">860 px</span>
+        </div>
+        <div class="width-presets">
+            <button type="button" class="width-preset-btn" data-width-preset="720">窄版</button>
+            <button type="button" class="width-preset-btn" data-width-preset="860">标准</button>
+            <button type="button" class="width-preset-btn" data-width-preset="1120">宽版</button>
+            <button type="button" class="width-preset-btn" data-width-preset="full">全宽</button>
+        </div>
+        <div class="width-slider-row">
+            <input id="width-slider" type="range" min="600" max="1800" step="20" value="860" aria-label="自定义页面宽度">
+        </div>
+        <div class="width-slider-ticks">
+            <span>600px</span>
+            <span>1200px</span>
+            <span>1800px</span>
+        </div>
+    </div>
+
+    <!-- Word Count Popover (Typora Style) -->
+    <div id="word-count-popover" class="popover word-count-popover hidden">
+        <div class="popover-title">文档统计</div>
+        <div class="stat-row"><span>字数（词）</span><strong id="stat-words">0</strong></div>
+        <div class="stat-row"><span>字符数（含空格）</span><strong id="stat-chars">0</strong></div>
+        <div class="stat-row"><span>字符数（不含空格）</span><strong id="stat-chars-nospace">0</strong></div>
+        <div class="stat-row"><span>行数</span><strong id="stat-lines">0</strong></div>
+        <div class="stat-row"><span>段落数</span><strong id="stat-paragraphs">0</strong></div>
+        <div class="stat-row stat-divider"><span>预计阅读</span><strong id="stat-readtime">1 分钟</strong></div>
+    </div>
+
+    <!-- Theme Picker Popover -->
+    <div id="theme-popover" class="popover theme-popover hidden">
+        <div class="popover-title">外观主题</div>
+        <div class="theme-grid">
+            <button type="button" class="theme-card" data-theme-choice="github">
+                <span class="swatch swatch-github">Aa</span><span>GitHub</span>
+            </button>
+            <button type="button" class="theme-card" data-theme-choice="newsprint">
+                <span class="swatch swatch-newsprint">Aa</span><span>Newsprint</span>
+            </button>
+            <button type="button" class="theme-card" data-theme-choice="pixyll">
+                <span class="swatch swatch-pixyll">Aa</span><span>Pixyll</span>
+            </button>
+            <button type="button" class="theme-card" data-theme-choice="gothic">
+                <span class="swatch swatch-gothic">Aa</span><span>Gothic</span>
+            </button>
+            <button type="button" class="theme-card" data-theme-choice="night">
+                <span class="swatch swatch-night">Aa</span><span>Night</span>
+            </button>
+            <button type="button" class="theme-card" data-theme-choice="carbon">
+                <span class="swatch swatch-carbon">Aa</span><span>Carbon</span>
+            </button>
+        </div>
+        <div class="theme-zoom-row">
+            <span>字号缩放</span>
+            <div class="zoom-controls">
+                <button type="button" id="btn-zoom-out">A-</button>
+                <span id="zoom-label">100%</span>
+                <button type="button" id="btn-zoom-in">A+</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Quick Open Modal (⌘⇧O) -->
+    <div id="quick-open-overlay" class="modal-overlay hidden">
+        <div class="quick-open-dialog" role="dialog" aria-label="快速打开文件">
+            <div class="quick-open-input-wrap">
+                <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.8" stroke="currentColor" stroke-width="1.3"/><path d="M10.7 10.7L14 14" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+                <input id="quick-open-input" type="text" placeholder="输入文件名快速跳转..." autocomplete="off" spellcheck="false">
+            </div>
+            <div id="quick-open-list" class="quick-open-list"></div>
+        </div>
+    </div>
+
+    <!-- Unified App Settings Modal (⌘,) -->
+    <div id="settings-overlay" class="modal-overlay settings-overlay hidden">
+        <div class="settings-dialog" role="dialog" aria-label="JuiceMD 设置">
+            <div class="settings-header">
+                <span class="settings-title">设置</span>
+                <button type="button" id="btn-settings-close" class="find-icon-btn" title="关闭 (Esc)">×</button>
+            </div>
+            <div class="settings-body">
+                <nav class="settings-sidebar">
+                    <button type="button" class="settings-nav-btn is-active" data-settings-tab="general">通用与外观</button>
+                    <button type="button" class="settings-nav-btn" data-settings-tab="translation">翻译设置</button>
+                    <button type="button" class="settings-nav-btn" data-settings-tab="ask">AI 问答设置</button>
+                </nav>
+                <div class="settings-content">
+                    <!-- General & Appearance Tab -->
+                    <section id="settings-pane-general" class="settings-pane is-active">
+                        <div class="settings-group">
+                            <div class="settings-group-title">外观主题</div>
+                            <div class="theme-grid settings-theme-grid">
+                                <button type="button" class="theme-card settings-theme-card" data-settings-theme="github"><span class="swatch swatch-github">Aa</span><span>GitHub</span></button>
+                                <button type="button" class="theme-card settings-theme-card" data-settings-theme="newsprint"><span class="swatch swatch-newsprint">Aa</span><span>Newsprint</span></button>
+                                <button type="button" class="theme-card settings-theme-card" data-settings-theme="pixyll"><span class="swatch swatch-pixyll">Aa</span><span>Pixyll</span></button>
+                                <button type="button" class="theme-card settings-theme-card" data-settings-theme="gothic"><span class="swatch swatch-gothic">Aa</span><span>Gothic</span></button>
+                                <button type="button" class="theme-card settings-theme-card" data-settings-theme="night"><span class="swatch swatch-night">Aa</span><span>Night</span></button>
+                                <button type="button" class="theme-card settings-theme-card" data-settings-theme="carbon"><span class="swatch swatch-carbon">Aa</span><span>Carbon</span></button>
+                            </div>
+                        </div>
+
+                        <div class="settings-group">
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>正文字体大小</strong>
+                                    <span>同时应用于实时预览与源代码视图</span>
+                                </div>
+                                <div class="settings-control-inline">
+                                    <input id="set-font-slider" type="range" min="12" max="28" step="1" value="16">
+                                    <span id="set-font-val" class="settings-val-badge">16 px</span>
+                                </div>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>页面阅读宽度</strong>
+                                    <span>预设或自定义正文列宽</span>
+                                </div>
+                                <select id="set-page-width" class="settings-select">
+                                    <option value="720">窄版 (720px)</option>
+                                    <option value="860">标准 (860px)</option>
+                                    <option value="1120">宽版 (1120px)</option>
+                                    <option value="full">全宽 (100%)</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="settings-group">
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>启动时默认开启只读阅读模式</strong>
+                                    <span>防止阅读时误触进入编辑状态，随时可按 ⌘⇧R 切换</span>
+                                </div>
+                                <label class="settings-switch"><input id="set-default-readonly" type="checkbox"><span class="switch-track"></span></label>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>默认展开左侧边栏</strong>
+                                    <span>启动窗口时自动显示文件树与大纲</span>
+                                </div>
+                                <label class="settings-switch"><input id="set-sidebar-open" type="checkbox" checked><span class="switch-track"></span></label>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- Translation (DeepSeek) Tab -->
+                    <section id="settings-pane-translation" class="settings-pane">
+                        <div class="settings-group">
+                            <div class="settings-group-title">DeepSeek API 配置</div>
+                            <div class="settings-field">
+                                <div class="settings-field-head">
+                                    <label for="set-trans-apikey">API Key</label>
+                                    <span id="set-apikey-status" class="settings-key-status">未配置</span>
+                                </div>
+                                <div class="settings-input-row">
+                                    <input id="set-trans-apikey" type="password" class="settings-input" placeholder="输入 DeepSeek API Key (sk-...)" autocomplete="off" spellcheck="false">
+                                    <button type="button" id="btn-toggle-key-vis" class="settings-sub-btn">显示</button>
+                                    <button type="button" id="btn-clear-key" class="settings-sub-btn hidden">清除</button>
+                                </div>
+                                <div class="settings-help">密钥仅保存在本机私密存储（权限 0600），所有请求均由 macOS 原生层发出。</div>
+                            </div>
+
+                            <div class="settings-two-col">
+                                <div class="settings-field">
+                                    <label for="set-trans-baseurl">接口地址 (Base URL)</label>
+                                    <input id="set-trans-baseurl" type="text" class="settings-input" placeholder="https://api.deepseek.com" autocomplete="off" spellcheck="false">
+                                </div>
+                                <div class="settings-field">
+                                    <div class="settings-field-head">
+                                        <label for="set-trans-model-select">选择模型 (Model)</label>
+                                        <button type="button" id="btn-fetch-trans-models" class="link-reset-btn" title="从接口拉取当前可用的真实模型列表">↻ 拉取模型</button>
+                                    </div>
+                                    <select id="set-trans-model-select" class="settings-select settings-select-full">
+                                        <option value="__custom__">自定义模型名称...</option>
+                                    </select>
+                                    <input id="set-trans-model-custom" type="text" class="settings-input settings-custom-model" placeholder="点击上方「拉取模型」或手动输入模型 ID" autocomplete="off" spellcheck="false">
+                                </div>
+                            </div>
+
+                            <div class="settings-test-row">
+                                <button type="button" id="btn-test-trans" class="settings-sub-btn">测试连接</button>
+                                <span id="set-test-status" class="settings-test-status"></span>
+                            </div>
+                        </div>
+
+                        <div class="settings-group">
+                            <div class="settings-group-title">翻译偏好与自定义提示词</div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>目标语言</strong>
+                                    <span>默认自动互译（外文→简体中文，中文→英文）</span>
+                                </div>
+                                <select id="set-trans-lang" class="settings-select">
+                                    <option value="auto">自动互译 (外文 ↔ 中文)</option>
+                                    <option value="zh-CN">简体中文</option>
+                                    <option value="en">English</option>
+                                    <option value="ja">日本語</option>
+                                    <option value="ko">한국어</option>
+                                    <option value="fr">Français</option>
+                                    <option value="de">Deutsch</option>
+                                </select>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>翻译风格</strong>
+                                    <span>技术文档模式会保留英文缩写与专业术语</span>
+                                </div>
+                                <select id="set-trans-style" class="settings-select">
+                                    <option value="technical">技术文档（保留英文简写）</option>
+                                    <option value="general">通用自然</option>
+                                    <option value="academic">学术论文</option>
+                                </select>
+                            </div>
+                            <div class="settings-field" style="margin-top:8px;">
+                                <div class="settings-field-head">
+                                    <label for="set-trans-prompt">自定义补充提示词（可选）</label>
+                                    <button type="button" id="btn-reset-trans-prompt" class="link-reset-btn">清空</button>
+                                </div>
+                                <textarea id="set-trans-prompt" class="settings-textarea" rows="3" placeholder="例如：将 Agent 统一译为智能体；保留 Transformer / RAG 英文不译；语气简洁专业…"></textarea>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>双语对照模式翻译表格内容</strong>
+                                    <span>逐格附上译文，并保留行内代码、公式、加粗与链接</span>
+                                </div>
+                                <label class="settings-switch"><input id="set-trans-tables" type="checkbox" checked><span class="switch-track"></span></label>
+                            </div>
+                        </div>
+
+                        <div class="settings-group">
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>本地译文缓存与会话统计</strong>
+                                    <span id="set-cache-stats">已缓存 0 条 · 本次估算 0 tokens</span>
+                                </div>
+                                <button type="button" id="btn-clear-cache" class="settings-sub-btn">清空缓存</button>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- AI Ask (划线询问) Tab -->
+                    <section id="settings-pane-ask" class="settings-pane">
+                        <div class="settings-group">
+                            <div class="settings-group-title">DeepSeek 问答 API 配置</div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>复用翻译模块的 DeepSeek API Key</strong>
+                                    <span>关闭后可为「划线询问」单独配置不同的 API Key</span>
+                                </div>
+                                <label class="settings-switch"><input id="set-ask-reuse-key" type="checkbox" checked><span class="switch-track"></span></label>
+                            </div>
+
+                            <div id="set-ask-key-block" class="settings-field hidden" style="margin-top:8px;">
+                                <div class="settings-field-head">
+                                    <label for="set-ask-apikey">独立 API Key</label>
+                                    <span id="set-ask-apikey-status" class="settings-key-status">未配置</span>
+                                </div>
+                                <div class="settings-input-row">
+                                    <input id="set-ask-apikey" type="password" class="settings-input" placeholder="输入 DeepSeek API Key (sk-...)" autocomplete="off" spellcheck="false">
+                                    <button type="button" id="btn-toggle-ask-key-vis" class="settings-sub-btn">显示</button>
+                                    <button type="button" id="btn-clear-ask-key" class="settings-sub-btn hidden">清除</button>
+                                </div>
+                            </div>
+
+                            <div class="settings-two-col" style="margin-top:10px;">
+                                <div class="settings-field">
+                                    <label for="set-ask-baseurl">接口地址 (Base URL)</label>
+                                    <input id="set-ask-baseurl" type="text" class="settings-input" placeholder="https://api.deepseek.com" autocomplete="off" spellcheck="false">
+                                </div>
+                                <div class="settings-field">
+                                    <div class="settings-field-head">
+                                        <label for="set-ask-model-select">选择模型 (Model)</label>
+                                        <button type="button" id="btn-fetch-ask-models" class="link-reset-btn" title="从接口拉取当前可用的真实模型列表">↻ 拉取模型</button>
+                                    </div>
+                                    <select id="set-ask-model-select" class="settings-select settings-select-full">
+                                        <option value="__custom__">自定义模型名称...</option>
+                                    </select>
+                                    <input id="set-ask-model-custom" type="text" class="settings-input settings-custom-model" placeholder="点击上方「拉取模型」或手动输入模型 ID" autocomplete="off" spellcheck="false">
+                                </div>
+                            </div>
+
+                            <div class="settings-test-row">
+                                <button type="button" id="btn-test-ask" class="settings-sub-btn">测试连接</button>
+                                <span id="set-ask-test-status" class="settings-test-status"></span>
+                            </div>
+                        </div>
+
+                        <div class="settings-group">
+                            <div class="settings-group-title">系统提示词与上下文</div>
+                            <div class="settings-field">
+                                <div class="settings-field-head">
+                                    <label for="set-ask-prompt">系统提示词 (System Prompt)</label>
+                                    <button type="button" id="btn-reset-ask-prompt" class="link-reset-btn">恢复默认</button>
+                                </div>
+                                <textarea id="set-ask-prompt" class="settings-textarea" rows="4" placeholder="留空使用默认阅读助手提示词；也可自定义角色设定、回答格式或语言偏好…"></textarea>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>提问时自动附带周边文档上下文</strong>
+                                    <span>帮助模型结合当前段落上下文更准确地解答术语或代码</span>
+                                </div>
+                                <label class="settings-switch"><input id="set-ask-context" type="checkbox" checked><span class="switch-track"></span></label>
+                            </div>
+                        </div>
+                    </section>
+                </div>
+            </div>
+            <div class="settings-footer">
+                <button type="button" id="btn-settings-cancel" class="settings-sub-btn">取消</button>
+                <button type="button" id="btn-settings-save" class="settings-primary-btn">保存设置</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Floating Text Selection Toolbar -->
+    <div id="selection-toolbar" class="selection-toolbar hidden" role="toolbar" aria-label="选中文本工具栏"></div>
+
+    <!-- Custom Context Menu -->
+    <div id="context-menu" class="context-menu hidden" role="menu"></div>
+
+    <!-- Drag & Drop Overlay -->
+    <div id="drop-overlay" class="drop-overlay hidden">
+        <div class="drop-card">
+            <div class="drop-icon">⬇</div>
+            <div class="drop-title">释放以打开 Markdown 文件 / 文件夹，或插入图片</div>
+        </div>
+    </div>
+
+    <script src="js/syntax-highlight.js"></script>
+    <script src="js/math-renderer.js"></script>
+    <script src="js/mermaid-renderer.js"></script>
+    <script src="js/markdown-parser.js"></script>
+    <script src="js/typora-editor.js"></script>
+    <script src="js/selection-toolbar.js"></script>
+    <script src="js/bilingual.js"></script>
+    <script src="js/app.js"></script>
+</body>
+</html>

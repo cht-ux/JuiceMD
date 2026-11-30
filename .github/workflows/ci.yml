@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  macos-build-and-test:
+    name: Build & Test (macOS)
+    runs-on: macos-14
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check toolchain
+        run: |
+          swift --version
+          node --version
+
+      - name: Check frontend JavaScript syntax
+        run: |
+          for f in Sources/JuiceMD/Resources/js/*.js; do
+            node --check "$f"
+          done
+
+      - name: Run unit tests
+        run: make test
+
+      - name: Build Universal JuiceMD.app
+        run: make app-universal
+
+      - name: Verify bundle & signature
+        run: |
+          codesign --verify --deep --strict dist/JuiceMD.app
+          lipo -archs dist/JuiceMD.app/Contents/MacOS/JuiceMD

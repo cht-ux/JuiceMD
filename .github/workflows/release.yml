@@ -1,0 +1,55 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without leading v (e.g. 1.0.0)'
+        required: true
+        default: '1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release-macos:
+    name: Build & Publish macOS DMG
+    runs-on: macos-14
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.version }}"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Run unit tests
+        run: make test
+
+      - name: Build Universal App & DMG
+        run: VERSION="${VERSION}" ARCH=universal DMG=1 ./scripts/build_app.sh
+
+      - name: Verify bundle & compute SHA-256
+        run: |
+          codesign --verify --deep --strict dist/JuiceMD.app
+          lipo -archs dist/JuiceMD.app/Contents/MacOS/JuiceMD
+          cd dist
+          shasum -a 256 "JuiceMD-${VERSION}-macOS-universal.dmg" > "JuiceMD-${VERSION}-macOS-universal.dmg.sha256"
+          cat "JuiceMD-${VERSION}-macOS-universal.dmg.sha256"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/JuiceMD-${{ env.VERSION }}-macOS-universal.dmg
+            dist/JuiceMD-${{ env.VERSION }}-macOS-universal.dmg.sha256

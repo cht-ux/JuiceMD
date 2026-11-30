@@ -1,0 +1,293 @@
+/* JuiceMD Typora-Faithful Theme System */
+/* Themes: github, newsprint, night, pixyll, gothic, carbon */
+
+:root,
+html[data-theme="github"] {
+    --bg-color: #ffffff;
+    --sidebar-bg: #f6f7f8;
+    --sidebar-hover: rgba(0, 0, 0, 0.045);
+    --sidebar-active: rgba(65, 131, 196, 0.13);
+    --sidebar-active-text: #2060a0;
+    --titlebar-bg: rgba(255, 255, 255, 0.92);
+    --footer-bg: #fafafa;
+    --popover-bg: #ffffff;
+    --popover-shadow: 0 10px 30px rgba(0, 0, 0, 0.14), 0 0 0 1px rgba(0, 0, 0, 0.07);
+
+    --text-color: #2c313a;
+    --heading-color: #1a1f24;
+    --muted-color: #777e89;
+    --accent-color: #4183c4;
+    --accent-soft: rgba(65, 131, 196, 0.12);
+    --border-color: #e6e8ec;
+    --heading-border: #eaecef;
+
+    --code-bg: #f6f8fa;
+    --code-inline-bg: #f3f4f6;
+    --code-border: #e5e8ec;
+    --code-text: #24292f;
+    --blockquote-border: #dfe2e5;
+    --blockquote-bg: transparent;
+    --blockquote-text: #6a737d;
+    --table-border: #dfe2e5;
+    --table-header-bg: #f6f8fa;
+    --table-stripe: #fafbfc;
+    --mark-bg: #fff3a3;
+    --mark-text: #222;
+    --selection-bg: rgba(65, 131, 196, 0.22);
+    --active-block-bg: rgba(65, 131, 196, 0.035);
+
+    --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    --font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", sans-serif;
+    --font-heading: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    --font-mono: "SF Mono", "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+    --base-font-size: 16px;
+    --line-height: 1.68;
+    --content-max-width: 840px;
+
+    /* Syntax highlight tokens */
+    --hl-kw: #cf222e;
+    --hl-str: #0a3069;
+    --hl-num: #0550ae;
+    --hl-com: #6e7781;
+    --hl-fn: #8250df;
+    --hl-type: #953800;
+    --hl-attr: #0550ae;
+    --hl-tag: #116329;
+    --hl-meta: #6639ba;
+    --hl-add: #116329;
+    --hl-del: #cf222e;
+}
+
+/* Typora Newsprint — Warm Paper Editorial Serif */
+html[data-theme="newsprint"] {
+    --bg-color: #f3f2ee;
+    --sidebar-bg: #eae8e1;
+    --sidebar-hover: rgba(31, 9, 9, 0.05);
+    --sidebar-active: rgba(122, 62, 31, 0.12);
+    --sidebar-active-text: #692c12;
+    --titlebar-bg: rgba(243, 242, 238, 0.94);
+    --footer-bg: #eceae3;
+    --popover-bg: #f8f7f3;
+    --popover-shadow: 0 10px 30px rgba(31, 9, 9, 0.14), 0 0 0 1px rgba(31, 9, 9, 0.1);
+
+    --text-color: #1f0909;
+    --heading-color: #1a0808;
+    --muted-color: #776d65;
+    --accent-color: #8c3d1e;
+    --accent-soft: rgba(140, 61, 30, 0.11);
+    --border-color: #dcd8ce;
+    --heading-border: #d5d0c4;
+
+    --code-bg: #ebe9e2;
+    --code-inline-bg: #e7e4dc;
+    --code-border: #d7d3c7;
+    --code-text: #2a1c17;
+    --blockquote-border: #b8afa0;
+    --blockquote-bg: rgba(0, 0, 0, 0.018);
+    --blockquote-text: #594f47;
+    --table-border: #cfc9bc;
+    --table-header-bg: #e7e4dc;
+    --table-stripe: #efede7;
+    --mark-bg: #f7e49c;
+    --mark-text: #1f0909;
+    --selection-bg: rgba(140, 61, 30, 0.2);
+    --active-block-bg: rgba(140, 61, 30, 0.04);
+
+    --font-body: "Iowan Old Style", Georgia, "Songti SC", "STSong", "Noto Serif SC", serif;
+    --font-heading: "Iowan Old Style", Georgia, "Songti SC", "STSong", serif;
+    --base-font-size: 16.5px;
+    --line-height: 1.75;
+    --content-max-width: 780px;
+
+    --hl-kw: #9b2c2c;
+    --hl-str: #2f5e3e;
+    --hl-num: #8a4f16;
+    --hl-com: #7f766e;
+    --hl-fn: #4e3b82;
+    --hl-type: #7a3e1f;
+    --hl-attr: #2b547e;
+    --hl-tag: #2f5e3e;
+    --hl-meta: #6e4575;
+    --hl-add: #276749;
+    --hl-del: #9b2c2c;
+}
+
+/* Typora Night — Classic Dark Slate */
+html[data-theme="night"] {
+    --bg-color: #363b40;
+    --sidebar-bg: #2e3236;
+    --sidebar-hover: rgba(255, 255, 255, 0.055);
+    --sidebar-active: rgba(110, 178, 247, 0.16);
+    --sidebar-active-text: #8ac2fa;
+    --titlebar-bg: rgba(54, 59, 64, 0.94);
+    --footer-bg: #30353a;
+    --popover-bg: #2c3035;
+    --popover-shadow: 0 12px 32px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.08);
+
+    --text-color: #d6dbe0;
+    --heading-color: #f0f3f6;
+    --muted-color: #8c96a0;
+    --accent-color: #6eb2f7;
+    --accent-soft: rgba(110, 178, 247, 0.16);
+    --border-color: #454b52;
+    --heading-border: #484f56;
+
+    --code-bg: #2b2f34;
+    --code-inline-bg: #2b2f34;
+    --code-border: #444a50;
+    --code-text: #dce2e8;
+    --blockquote-border: #5a636d;
+    --blockquote-bg: rgba(255, 255, 255, 0.025);
+    --blockquote-text: #a5aeb8;
+    --table-border: #4c535b;
+    --table-header-bg: #2f3439;
+    --table-stripe: #33383d;
+    --mark-bg: rgba(235, 203, 139, 0.32);
+    --mark-text: #f8f9fa;
+    --selection-bg: rgba(110, 178, 247, 0.28);
+    --active-block-bg: rgba(255, 255, 255, 0.035);
+
+    --hl-kw: #f07178;
+    --hl-str: #c3e88d;
+    --hl-num: #f78c6c;
+    --hl-com: #7f8c98;
+    --hl-fn: #82aaff;
+    --hl-type: #ffcb6b;
+    --hl-attr: #89ddff;
+    --hl-tag: #f07178;
+    --hl-meta: #c792ea;
+    --hl-add: #a6e3a1;
+    --hl-del: #f38ba8;
+}
+
+/* Typora Pixyll — Minimal Editorial */
+html[data-theme="pixyll"] {
+    --bg-color: #ffffff;
+    --sidebar-bg: #f9f9fa;
+    --sidebar-hover: rgba(0, 0, 0, 0.04);
+    --sidebar-active: rgba(0, 118, 223, 0.11);
+    --sidebar-active-text: #0066c4;
+    --titlebar-bg: rgba(255, 255, 255, 0.94);
+    --footer-bg: #fafafa;
+    --popover-bg: #ffffff;
+    --popover-shadow: 0 10px 30px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.06);
+
+    --text-color: #333333;
+    --heading-color: #222222;
+    --muted-color: #7a7a7a;
+    --accent-color: #0076df;
+    --accent-soft: rgba(0, 118, 223, 0.1);
+    --border-color: #ececec;
+    --heading-border: #eeeeee;
+
+    --code-bg: #f8f8f9;
+    --code-inline-bg: #f4f4f6;
+    --code-border: #e9e9ec;
+    --code-text: #2c2c2c;
+    --blockquote-border: #333333;
+    --blockquote-bg: transparent;
+    --blockquote-text: #666666;
+    --table-border: #e5e5e5;
+    --table-header-bg: #f7f7f8;
+    --table-stripe: #fbfbfc;
+    --mark-bg: #fff2a8;
+    --mark-text: #222;
+    --selection-bg: rgba(0, 118, 223, 0.18);
+    --active-block-bg: rgba(0, 118, 223, 0.03);
+
+    --font-body: Georgia, "Charter", "Songti SC", "PingFang SC", serif;
+    --font-heading: "Avenir Next", -apple-system, "PingFang SC", sans-serif;
+    --base-font-size: 16.5px;
+    --line-height: 1.78;
+    --content-max-width: 790px;
+}
+
+/* Typora Gothic — Clean Humanist Sans */
+html[data-theme="gothic"] {
+    --bg-color: #fcfcfc;
+    --sidebar-bg: #f3f4f6;
+    --sidebar-hover: rgba(0, 0, 0, 0.045);
+    --sidebar-active: rgba(74, 111, 165, 0.13);
+    --sidebar-active-text: #345485;
+    --titlebar-bg: rgba(252, 252, 252, 0.94);
+    --footer-bg: #f7f7f8;
+    --popover-bg: #ffffff;
+    --popover-shadow: 0 10px 30px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.07);
+
+    --text-color: #34373c;
+    --heading-color: #1f2328;
+    --muted-color: #7c828d;
+    --accent-color: #4a6fa5;
+    --accent-soft: rgba(74, 111, 165, 0.12);
+    --border-color: #e6e7eb;
+    --heading-border: #e5e7eb;
+
+    --code-bg: #f4f5f7;
+    --code-inline-bg: #eff1f4;
+    --code-border: #e2e5ea;
+    --code-text: #2d3138;
+    --blockquote-border: #4a6fa5;
+    --blockquote-bg: rgba(74, 111, 165, 0.04);
+    --blockquote-text: #59606d;
+    --table-border: #e0e3e8;
+    --table-header-bg: #f3f4f7;
+    --table-stripe: #f9fafb;
+    --mark-bg: #fdeea7;
+    --mark-text: #222;
+    --selection-bg: rgba(74, 111, 165, 0.22);
+    --active-block-bg: rgba(74, 111, 165, 0.035);
+
+    --font-body: "Avenir Next", "Helvetica Neue", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    --font-heading: "Avenir Next", "Helvetica Neue", "PingFang SC", sans-serif;
+    --base-font-size: 15.5px;
+    --line-height: 1.72;
+    --content-max-width: 820px;
+}
+
+/* JuiceMD Deep Carbon Dark Theme */
+html[data-theme="carbon"] {
+    --bg-color: #14161a;
+    --sidebar-bg: #0f1114;
+    --sidebar-hover: rgba(255, 255, 255, 0.055);
+    --sidebar-active: rgba(82, 155, 245, 0.17);
+    --sidebar-active-text: #7db7ff;
+    --titlebar-bg: rgba(20, 22, 26, 0.92);
+    --footer-bg: #111317;
+    --popover-bg: #1a1d23;
+    --popover-shadow: 0 14px 36px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(255, 255, 255, 0.09);
+
+    --text-color: #dce1e8;
+    --heading-color: #f4f7fb;
+    --muted-color: #7d8694;
+    --accent-color: #529bf5;
+    --accent-soft: rgba(82, 155, 245, 0.16);
+    --border-color: #232730;
+    --heading-border: #252a34;
+
+    --code-bg: #1a1d24;
+    --code-inline-bg: #1f232b;
+    --code-border: #282d38;
+    --code-text: #e2e8f0;
+    --blockquote-border: #3d6cb9;
+    --blockquote-bg: rgba(82, 155, 245, 0.05);
+    --blockquote-text: #9aa4b2;
+    --table-border: #2a2f3a;
+    --table-header-bg: #191c22;
+    --table-stripe: #171a20;
+    --mark-bg: rgba(246, 208, 92, 0.25);
+    --mark-text: #fff9db;
+    --selection-bg: rgba(82, 155, 245, 0.28);
+    --active-block-bg: rgba(82, 155, 245, 0.045);
+
+    --hl-kw: #ff7b72;
+    --hl-str: #a5d6ff;
+    --hl-num: #79c0ff;
+    --hl-com: #6e7681;
+    --hl-fn: #d2a8ff;
+    --hl-type: #ffa657;
+    --hl-attr: #79c0ff;
+    --hl-tag: #7ee787;
+    --hl-meta: #d2a8ff;
+    --hl-add: #7ee787;
+    --hl-del: #ffa198;
+}
