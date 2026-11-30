@@ -1,15 +1,15 @@
 ---
 title: 欢迎使用 JuiceMD
 author: JuiceMD
-platform: macOS (Apple Silicon)
+platform: macOS & Windows
 ---
 
 # 欢迎使用 JuiceMD
 
-**JuiceMD** 是一款专为 **macOS Apple Silicon (M 系列芯片)** 打造的原生 Markdown 阅读与写作应用，整体结构、交互体验与视觉风格深度致敬 **Typora**。
+**JuiceMD** 是一款支持 **macOS（Apple Silicon / Intel）与 Windows 10/11** 的轻量级 Markdown 阅读与写作应用，整体结构、交互体验与视觉风格深度致敬 **Typora**。
 
 > [!TIP]
-> 直接点击任意段落、标题、代码块或表格即可像 Typora 一样**原地无缝编辑**；按 <kbd>Esc</kbd> 或点击空白处即刻恢复纯净排版。如果你只想专注阅读，可以按 <kbd>⌘⇧R</kbd> 或点击左下角锁图标进入**只读阅读模式**。
+> 直接点击任意段落、标题、代码块或表格即可像 Typora 一样**原地无缝编辑**；按 <kbd>Esc</kbd> 或点击空白处即刻恢复纯净排版。如果你只想专注阅读，可以按 <kbd>⌘⇧R</kbd>（Windows 为 <kbd>Ctrl+Shift+R</kbd>）或点击左下角锁图标进入**只读阅读模式**。
 
 [TOC]
 
@@ -19,7 +19,7 @@ platform: macOS (Apple Silicon)
 - **Typora 经典侧边栏 (`⌘⇧L`)**：支持 **文件树（Files）** 与 **大纲（Outline）** 双标签切换，滚动文档时大纲自动高亮当前章节。
 - **6 套精选内置主题**：完整复刻 Typora 经典的 **GitHub**、**Newsprint**、**Pixyll**、**Gothic**、**Night**，以及 JuiceMD 专属的 **Carbon** 碳黑主题。
 - **沉浸式阅读与写作模式**：支持 **只读阅读 (`⌘⇧R`)**、**源代码模式 (`⌘/`)**、**专注模式 (`F8`)**、**打字机模式 (`F9`)**。
-- **原生 macOS 能力**：支持访达双击打开 `.md`、拖放文件/文件夹/图片、本地图片路径解析、外置修改自动热重载、原生 PDF 与独立 HTML 导出。
+- **跨平台系统集成**：支持系统文件管理器双击打开 `.md`、拖放文件/文件夹/图片、本地图片路径解析、外置修改自动热重载、原生 PDF 与独立 HTML 导出。
 
 ## 2. 常用格式演示
 
@@ -32,7 +32,7 @@ platform: macOS (Apple Silicon)
 
 ## 3. 任务列表（可直接点击勾选）
 
-- [x] 原生编译适配 Apple Silicon (`arm64`)
+- [x] 支持 macOS (Apple Silicon / Intel) 与 Windows 10/11 (`x64` / `arm64`)
 - [x] Typora 风格侧边栏（文件树 + 实时大纲）
 - [x] 实时无缝渲染 + 源代码模式 (`⌘/`)
 - [x] 表格可视化编辑工具栏与对齐切换

@@ -1,0 +1,677 @@
+'use strict';
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { pathToFileURL, fileURLToPath } = require('node:url');
+
+function normalizePathForCompare(p) {
+    if (!p) return '';
+    const resolved = path.resolve(p);
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+class DocumentModel {
+    constructor(filePath = null, content = '') {
+        this.filePath = filePath ? path.resolve(filePath) : null;
+        this.content = content;
+        this.isDirty = false;
+        this._watcher = null;
+        this._debounceTimer = null;
+        this._lastSelfSaveTime = 0;
+    }
+
+    get title() {
+        return this.filePath ? path.basename(this.filePath) : '未命名.md';
+    }
+
+    get baseDirectoryPath() {
+        return this.filePath ? path.dirname(this.filePath) : '';
+    }
+
+    load(filePath) {
+        const target = path.resolve(filePath);
+        const buf = fs.readFileSync(target);
+        let text;
+        if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+            text = buf.slice(2).toString('utf16le');
+        } else if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+            const swapped = Buffer.allocUnsafe(buf.length - 2);
+            for (let i = 2; i + 1 < buf.length; i += 2) {
+                swapped[i - 2] = buf[i + 1];
+                swapped[i - 1] = buf[i];
+            }
+            text = swapped.toString('utf16le');
+        } else {
+            text = buf.toString('utf8');
+        }
+        if (text.charCodeAt(0) === 0xfeff) {
+            text = text.slice(1);
+        }
+        this.filePath = target;
+        this.content = text;
+        this.isDirty = false;
+        return text;
+    }
+
+    save(newContent, targetPath = null) {
+        const dest = targetPath ? path.resolve(targetPath) : this.filePath;
+        if (!dest) {
+            throw new Error('未指定保存路径');
+        }
+        this._lastSelfSaveTime = Date.now();
+        const dir = path.dirname(dest);
+        fs.mkdirSync(dir, { recursive: true });
+        const tmp = path.join(dir, `.juicemd-${process.pid}-${Date.now()}.tmp`);
+        try {
+            fs.writeFileSync(tmp, newContent, 'utf8');
+            fs.renameSync(tmp, dest);
+        } catch {
+            try { fs.unlinkSync(tmp); } catch {}
+            fs.writeFileSync(dest, newContent, 'utf8');
+        }
+        this.filePath = dest;
+        this.content = newContent;
+        this.isDirty = false;
+        return dest;
+    }
+
+    startWatching(onExternalChange) {
+        this.stopWatching();
+        if (!this.filePath || !fs.existsSync(this.filePath)) return;
+        try {
+            this._watcher = fs.watch(this.filePath, { persistent: false }, () => {
+                if (Date.now() - this._lastSelfSaveTime < 900) return;
+                clearTimeout(this._debounceTimer);
+                this._debounceTimer = setTimeout(() => {
+                    if (Date.now() - this._lastSelfSaveTime < 900) return;
+                    onExternalChange();
+                }, 140);
+            });
+        } catch {
+            this._watcher = null;
+        }
+    }
+
+    stopWatching() {
+        clearTimeout(this._debounceTimer);
+        this._debounceTimer = null;
+        if (this._watcher) {
+            try { this._watcher.close(); } catch {}
+            this._watcher = null;
+        }
+    }
+
+    static resolveLocalAssetURL(src, baseDir) {
+        const trimmed = String(src || '').trim();
+        if (!trimmed) return null;
+
+        const noHash = trimmed.split('#')[0];
+        const cleanPath = noHash.split('?')[0];
+        let decoded = cleanPath;
+        try {
+            decoded = decodeURIComponent(cleanPath);
+        } catch {
+            decoded = cleanPath;
+        }
+
+        let candidate = null;
+        if (/^file:\/\//i.test(decoded)) {
+            try {
+                candidate = fileURLToPath(decoded);
+            } catch {
+                return null;
+            }
+        } else if (/^[A-Za-z]:[/\\]/.test(decoded) || decoded.startsWith('\\\\')) {
+            candidate = decoded;
+        } else if (decoded.startsWith('~/') || decoded.startsWith('~\\')) {
+            candidate = path.join(os.homedir(), decoded.slice(2));
+        } else if (decoded.startsWith('/')) {
+            // POSIX root path or /C:/... style from URLs
+            if (process.platform === 'win32' && /^\/[A-Za-z]:[/\\]/.test(decoded)) {
+                candidate = decoded.slice(1);
+            } else {
+                candidate = decoded;
+            }
+        } else if (baseDir) {
+            candidate = path.resolve(baseDir, decoded);
+        } else {
+            return null;
+        }
+
+        const resolved = path.resolve(candidate);
+        try {
+            const stat = fs.statSync(resolved);
+            if (!stat.isFile() && !stat.isDirectory()) return null;
+            return resolved;
+        } catch {
+            return null;
+        }
+    }
+}
+
+class EditorTab {
+    constructor({ id = crypto.randomUUID(), doc = new DocumentModel(), scrollTop = 0, isWelcomePlaceholder = false } = {}) {
+        this.id = id;
+        this.doc = doc;
+        this.scrollTop = scrollTop;
+        this.isWelcomePlaceholder = isWelcomePlaceholder;
+    }
+}
+
+class TabManager {
+    constructor() {
+        this.tabs = [];
+        this.activeTabID = null;
+    }
+
+    get activeTab() {
+        if (!this.activeTabID) return this.tabs[0] || null;
+        return this.tabs.find(t => t.id === this.activeTabID) || this.tabs[0] || null;
+    }
+
+    get activeIndex() {
+        if (!this.activeTabID) return this.tabs.length ? 0 : -1;
+        return this.tabs.findIndex(t => t.id === this.activeTabID);
+    }
+
+    get hasDirtyTabs() {
+        return this.tabs.some(t => t.doc.isDirty);
+    }
+
+    get dirtyTabs() {
+        return this.tabs.filter(t => t.doc.isDirty);
+    }
+
+    tabWithID(id) {
+        return this.tabs.find(t => t.id === id) || null;
+    }
+
+    tabForFilePath(filePath) {
+        const target = normalizePathForCompare(filePath);
+        if (!target) return null;
+        return this.tabs.find(t => normalizePathForCompare(t.doc.filePath) === target) || null;
+    }
+
+    newUntitledTab(content = '', isWelcomePlaceholder = false) {
+        const doc = new DocumentModel(null, content);
+        const tab = new EditorTab({ doc, isWelcomePlaceholder });
+        this.tabs.push(tab);
+        this.activeTabID = tab.id;
+        return tab;
+    }
+
+    openFileTab(filePath, loadedDoc) {
+        const existing = this.tabForFilePath(filePath);
+        if (existing) {
+            this.activeTabID = existing.id;
+            return { tab: existing, reusedExisting: true };
+        }
+
+        if (
+            this.tabs.length === 1 &&
+            this.tabs[0].isWelcomePlaceholder &&
+            !this.tabs[0].doc.filePath &&
+            !this.tabs[0].doc.isDirty
+        ) {
+            const only = this.tabs[0];
+            only.doc.stopWatching();
+            const replacement = new EditorTab({
+                id: only.id,
+                doc: loadedDoc,
+                scrollTop: 0,
+                isWelcomePlaceholder: false
+            });
+            this.tabs[0] = replacement;
+            this.activeTabID = replacement.id;
+            return { tab: replacement, reusedExisting: false };
+        }
+
+        const newTab = new EditorTab({ doc: loadedDoc, scrollTop: 0, isWelcomePlaceholder: false });
+        this.tabs.push(newTab);
+        this.activeTabID = newTab.id;
+        return { tab: newTab, reusedExisting: false };
+    }
+
+    selectTab(id) {
+        const target = this.tabWithID(id);
+        if (!target) return null;
+        this.activeTabID = target.id;
+        return target;
+    }
+
+    selectRelative(offset) {
+        if (this.tabs.length <= 1 || this.activeIndex < 0) return this.activeTab;
+        const count = this.tabs.length;
+        const nextIdx = ((this.activeIndex + offset) % count + count) % count;
+        this.activeTabID = this.tabs[nextIdx].id;
+        return this.tabs[nextIdx];
+    }
+
+    closeTab(id) {
+        const idx = this.tabs.findIndex(t => t.id === id);
+        if (idx < 0) return this.activeTab;
+        const [removed] = this.tabs.splice(idx, 1);
+        removed.doc.stopWatching();
+
+        if (this.tabs.length === 0) {
+            this.activeTabID = null;
+            return null;
+        }
+        if (this.activeTabID === id) {
+            const nextIdx = Math.min(idx, this.tabs.length - 1);
+            this.activeTabID = this.tabs[nextIdx].id;
+        }
+        return this.activeTab;
+    }
+
+    reorderTab(fromID, toIndex) {
+        const fromIdx = this.tabs.findIndex(t => t.id === fromID);
+        if (fromIdx < 0) return;
+        const clamped = Math.max(0, Math.min(toIndex, this.tabs.length - 1));
+        if (fromIdx === clamped) return;
+        const [item] = this.tabs.splice(fromIdx, 1);
+        this.tabs.splice(clamped, 0, item);
+    }
+
+    otherTabIDs(keepingID) {
+        return this.tabs.filter(t => t.id !== keepingID).map(t => t.id);
+    }
+
+    rightTabIDs(ofID) {
+        const idx = this.tabs.findIndex(t => t.id === ofID);
+        if (idx < 0 || idx + 1 >= this.tabs.length) return [];
+        return this.tabs.slice(idx + 1).map(t => t.id);
+    }
+
+    descriptors() {
+        const titleCounts = {};
+        for (const t of this.tabs) {
+            titleCounts[t.doc.title] = (titleCounts[t.doc.title] || 0) + 1;
+        }
+        return this.tabs.map(t => {
+            const needsDisambig = (titleCounts[t.doc.title] || 0) > 1;
+            const parentName = (needsDisambig && t.doc.filePath)
+                ? path.basename(path.dirname(t.doc.filePath))
+                : null;
+            return {
+                id: t.id,
+                title: t.doc.title,
+                path: t.doc.filePath || null,
+                disambiguator: parentName || null,
+                dirty: t.doc.isDirty,
+                active: t.id === this.activeTabID
+            };
+        });
+    }
+}
+
+class WorkspaceModel {
+    static markdownExtensions = new Set(['md', 'markdown', 'mdown', 'mkd', 'mkdn', 'mdwn', 'mdx', 'txt']);
+    static ignoredDirectoryNames = new Set([
+        '.git', '.svn', '.hg', '.build', '.swiftpm', 'node_modules',
+        'DerivedData', 'Pods', '.DS_Store', 'System Volume Information',
+        '$RECYCLE.BIN', '__pycache__', '.venv', 'venv'
+    ]);
+
+    constructor(rootPath = null) {
+        this.rootPath = rootPath ? path.resolve(rootPath) : null;
+    }
+
+    setRoot(rootPath) {
+        this.rootPath = rootPath ? path.resolve(rootPath) : null;
+    }
+
+    scanTree() {
+        if (!this.rootPath || !fs.existsSync(this.rootPath)) return [];
+        const counter = { count: 0 };
+        return this._scanDirectory(this.rootPath, this.rootPath, 0, counter);
+    }
+
+    _scanDirectory(dirPath, rootPath, depth, counter) {
+        if (depth > 10 || counter.count > 2500) return [];
+        let entries;
+        try {
+            entries = fs.readdirSync(dirPath, { withFileTypes: true });
+        } catch {
+            return [];
+        }
+
+        const dirs = [];
+        const files = [];
+
+        for (const entry of entries) {
+            if (counter.count > 2500) break;
+            const name = entry.name;
+            if (name.startsWith('.') || WorkspaceModel.ignoredDirectoryNames.has(name)) continue;
+
+            const fullPath = path.join(dirPath, name);
+            const relPath = path.relative(rootPath, fullPath).split(path.sep).join('/');
+
+            let isDir = entry.isDirectory();
+            if (entry.isSymbolicLink()) {
+                try {
+                    isDir = fs.statSync(fullPath).isDirectory();
+                } catch {
+                    continue;
+                }
+            }
+
+            if (isDir) {
+                counter.count += 1;
+                const children = this._scanDirectory(fullPath, rootPath, depth + 1, counter);
+                if (children.length > 0 || depth === 0) {
+                    dirs.push({
+                        name,
+                        path: fullPath,
+                        relativePath: relPath,
+                        isDirectory: true,
+                        children
+                    });
+                }
+            } else {
+                const ext = path.extname(name).replace(/^\./, '').toLowerCase();
+                if (WorkspaceModel.markdownExtensions.has(ext)) {
+                    counter.count += 1;
+                    files.push({
+                        name,
+                        path: fullPath,
+                        relativePath: relPath,
+                        isDirectory: false,
+                        children: null
+                    });
+                }
+            }
+        }
+
+        const naturalCmp = (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+        dirs.sort(naturalCmp);
+        files.sort(naturalCmp);
+        return dirs.concat(files);
+    }
+
+    static createMarkdownFile(dirPath, name) {
+        let clean = String(name || '').trim();
+        if (!clean) clean = '新建文档.md';
+        if (!clean.toLowerCase().endsWith('.md') && !clean.toLowerCase().endsWith('.markdown')) {
+            clean += '.md';
+        }
+        const target = path.join(dirPath, clean);
+        if (!fs.existsSync(target)) {
+            const stem = path.basename(target, path.extname(target));
+            fs.writeFileSync(target, `# ${stem}\n\n`, 'utf8');
+        }
+        return target;
+    }
+
+    static createFolder(dirPath, name) {
+        const clean = String(name || '').trim() || '新建文件夹';
+        const target = path.join(dirPath, clean);
+        fs.mkdirSync(target, { recursive: true });
+        return target;
+    }
+
+    static renameItem(itemPath, newName) {
+        const clean = String(newName || '').trim();
+        if (!clean) return itemPath;
+        const dest = path.join(path.dirname(itemPath), clean);
+        fs.renameSync(itemPath, dest);
+        return dest;
+    }
+}
+
+class TranslationCache {
+    constructor(filePath = null, maxEntries = 5000) {
+        this.maxEntries = maxEntries;
+        this.filePath = filePath || path.join(TranslationCache.defaultDataDir(), 'translation_cache.json');
+        this.store = {};
+        this._loadFromDisk();
+    }
+
+    static defaultDataDir() {
+        if (process.platform === 'win32') {
+            return path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'JuiceMD');
+        }
+        if (process.platform === 'darwin') {
+            return path.join(os.homedir(), 'Library', 'Application Support', 'JuiceMD');
+        }
+        return path.join(os.homedir(), '.config', 'JuiceMD');
+    }
+
+    static makeKey(text, targetLang, style, model, customPrompt = '') {
+        const payload = `${model}\0${style}\0${targetLang}\0${customPrompt}\0${text}`;
+        return crypto.createHash('sha256').update(payload, 'utf8').digest('hex');
+    }
+
+    get count() {
+        return Object.keys(this.store).length;
+    }
+
+    get(text, targetLang, style, model, customPrompt = '') {
+        const key = TranslationCache.makeKey(text, targetLang, style, model, customPrompt);
+        const entry = this.store[key];
+        if (!entry) return null;
+        entry.timestamp = Date.now() / 1000;
+        return entry.translation;
+    }
+
+    set(text, translation, targetLang, style, model, customPrompt = '') {
+        const key = TranslationCache.makeKey(text, targetLang, style, model, customPrompt);
+        this.store[key] = { translation, timestamp: Date.now() / 1000 };
+        this._prune();
+        this._saveToDisk();
+    }
+
+    setMany(pairs, targetLang, style, model, customPrompt = '') {
+        if (!pairs || pairs.length === 0) return;
+        const now = Date.now() / 1000;
+        for (const item of pairs) {
+            const key = TranslationCache.makeKey(item.text, targetLang, style, model, customPrompt);
+            this.store[key] = { translation: item.translation, timestamp: now };
+        }
+        this._prune();
+        this._saveToDisk();
+    }
+
+    clear() {
+        this.store = {};
+        try {
+            if (fs.existsSync(this.filePath)) fs.unlinkSync(this.filePath);
+        } catch {}
+    }
+
+    _prune() {
+        const keys = Object.keys(this.store);
+        if (keys.length <= this.maxEntries) return;
+        const overflow = keys.length - this.maxEntries;
+        keys.sort((a, b) => (this.store[a].timestamp || 0) - (this.store[b].timestamp || 0));
+        for (let i = 0; i < overflow; i++) {
+            delete this.store[keys[i]];
+        }
+    }
+
+    _loadFromDisk() {
+        try {
+            if (!fs.existsSync(this.filePath)) return;
+            const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+            if (parsed && typeof parsed === 'object') this.store = parsed;
+        } catch {
+            this.store = {};
+        }
+    }
+
+    _saveToDisk() {
+        try {
+            fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
+            fs.writeFileSync(this.filePath, JSON.stringify(this.store), 'utf8');
+        } catch {}
+    }
+}
+
+const TranslationPromptBuilder = {
+    detectAutoTargetLanguage(text) {
+        let cjkCount = 0;
+        let latinCount = 0;
+        for (const ch of String(text || '')) {
+            const cp = ch.codePointAt(0);
+            if ((cp >= 0x4e00 && cp <= 0x9fff) || (cp >= 0x3400 && cp <= 0x4dbf)) {
+                cjkCount += 1;
+            } else if ((cp >= 0x0041 && cp <= 0x005a) || (cp >= 0x0061 && cp <= 0x007a)) {
+                latinCount += 1;
+            }
+        }
+        if (cjkCount > 0 && cjkCount >= (cjkCount + latinCount) * 0.35) {
+            return 'English';
+        }
+        return '简体中文';
+    },
+
+    resolvedTargetLabel(code, sampleText) {
+        switch (String(code || '').toLowerCase()) {
+            case 'auto':
+            case '':
+                return TranslationPromptBuilder.detectAutoTargetLanguage(sampleText);
+            case 'zh-cn':
+            case 'zh':
+                return '简体中文';
+            case 'en':
+                return 'English';
+            case 'ja':
+                return '日本語';
+            case 'ko':
+                return '한국어';
+            case 'fr':
+                return 'Français';
+            case 'de':
+                return 'Deutsch';
+            default:
+                return code;
+        }
+    },
+
+    styleInstruction(style) {
+        switch (String(style || '').toLowerCase()) {
+            case 'general':
+                return '译文要求自然流畅、忠实原意，符合目标语言阅读习惯。';
+            case 'academic':
+                return '译文要求严谨、准确、书面化，保留专业学术术语的规范译法与常见英文缩写。';
+            default:
+                return '译文面向技术文档阅读场景，要求精准简洁；常见英文技术缩写与专有术语（如 API、SDK、HTTP、JSON、SQL、CPU、GPU、URL、CLI、UI、LLM、RAG、DOM、Git、Windows、macOS、Swift 等）请直接保留英文，不要强行直译。';
+        }
+    },
+
+    shouldSkipTranslation(text) {
+        const trimmed = String(text || '').trim();
+        if (!trimmed) return true;
+        const stripped = trimmed
+            .replace(/`[^`]+`/g, '')
+            .replace(/\$[^$\n]+\$/g, '')
+            .replace(/https?:\/\/\S+/g, '')
+            .replace(/<[^>]+>/g, '')
+            .replace(/[\d\s\p{P}\p{S}]+/gu, '')
+            .trim();
+        return stripped.length === 0;
+    },
+
+    buildSelectionMessages(text, targetLang, style, customPrompt = '') {
+        const target = TranslationPromptBuilder.resolvedTargetLabel(targetLang, text);
+        const styleNote = TranslationPromptBuilder.styleInstruction(style);
+        const extra = String(customPrompt || '').trim();
+        const extraSection = extra ? `\n5. 用户补充要求：${extra}` : '';
+        const system = [
+            `你是一名专业的 Markdown 文档翻译助手。请将用户提供的文本直接翻译为${target}。`,
+            '核心规则：',
+            '1. 只输出最终译文，不要添加任何解释、前言、引号或额外说明。',
+            '2. 严格保留原文中的所有 Markdown 行内语法，包括 `行内代码`、$数学公式$、**加粗**、*斜体*、~~删除线~~、<u>下划线</u>、==高亮==、以及 [链接文字](url) 中的 URL 路径不变。',
+            '3. 保留英文缩写、专有名词、产品名、命令、代码标识符与文件路径不翻译。',
+            `4. ${styleNote}${extraSection}`
+        ].join('\n');
+        return { system, user: text };
+    },
+
+    buildBatchMessages(items, targetLang, style, customPrompt = '') {
+        const combinedSample = items.map(i => i.text).join(' ');
+        const target = TranslationPromptBuilder.resolvedTargetLabel(targetLang, combinedSample);
+        const styleNote = TranslationPromptBuilder.styleInstruction(style);
+        const extra = String(customPrompt || '').trim();
+        const extraSection = extra ? `\n5. 用户补充要求：${extra}` : '';
+        const system = [
+            `你是一名专业的 Markdown 文档翻译引擎。用户会提供若干个用 <<<ID>>> 标记分隔的文本片段，请将每个片段翻译为${target}。`,
+            '必须严格遵守以下输出格式与规则：',
+            '1. 对每个输入片段，原样保留 <<<ID>>> 标记独占一行，紧接其后输出该片段对应的译文，不要遗漏任何 ID，不要合并或调换顺序，不要添加任何额外说明或代码块围栏。',
+            '2. 严格保留原文中的所有 Markdown 行内语法：`行内代码`、$数学公式$、**加粗**、*斜体*、~~删除线~~、==高亮==、<u>下划线</u>，以及 [链接文字](url) 中的 URL 地址原样保留。',
+            '3. 保留英文简写/缩写（如 API、SDK、JSON、URL、LLM、CPU、GPU、UI、CLI、PDF、GFM 等）、代码标识符、路径与产品名。',
+            `4. ${styleNote}${extraSection}`
+        ].join('\n');
+        const user = items.map(item => `<<<${item.id}>>>\n${item.text}`).join('\n\n');
+        return { system, user };
+    },
+
+    parseBatchResponse(raw, expectedIDs) {
+        let cleaned = String(raw || '').trim();
+        if (cleaned.startsWith('```')) {
+            const lines = cleaned.split('\n');
+            if (lines.length >= 3 && lines[lines.length - 1].trim().startsWith('```')) {
+                cleaned = lines.slice(1, -1).join('\n');
+            }
+        }
+        const regex = /<<<([^>\n]+)>>>/g;
+        const matches = [...cleaned.matchAll(regex)];
+        if (matches.length === 0) {
+            if (expectedIDs.length === 1 && cleaned) {
+                return { [expectedIDs[0]]: cleaned };
+            }
+            return {};
+        }
+        const result = {};
+        for (let i = 0; i < matches.length; i++) {
+            const id = matches[i][1].trim();
+            const contentStart = matches[i].index + matches[i][0].length;
+            const contentEnd = (i + 1 < matches.length) ? matches[i + 1].index : cleaned.length;
+            const val = cleaned.slice(contentStart, contentEnd).trim();
+            if (id && val) result[id] = val;
+        }
+        return result;
+    }
+};
+
+const AskPromptBuilder = {
+    defaultSystemPrompt: '你是一名嵌入在 Markdown 阅读器 JuiceMD 中的智能阅读助手。请结合用户选中的文档片段，清晰、简洁、准确地回答用户问题；默认使用中文回答，保留专业英文术语、缩写和 Markdown / 代码格式。',
+
+    buildMessages({ selectedText, question, history = [], systemPrompt = '', docTitle = null, surroundingContext = null }) {
+        const sys = String(systemPrompt || '').trim() || AskPromptBuilder.defaultSystemPrompt;
+        const messages = [{ role: 'system', content: sys }];
+
+        if (!history || history.length === 0) {
+            const parts = [];
+            if (docTitle) parts.push(`当前文档：${docTitle}`);
+            if (surroundingContext && String(surroundingContext).trim()) {
+                parts.push(`周边上下文：\n${String(surroundingContext).slice(0, 800)}`);
+            }
+            parts.push(`用户选中的内容：\n\`\`\`\n${selectedText}\n\`\`\``);
+            parts.push(`用户问题：${question}`);
+            messages.push({ role: 'user', content: parts.join('\n\n') });
+        } else {
+            for (const msg of history) {
+                if (msg && (msg.role === 'user' || msg.role === 'assistant') && typeof msg.content === 'string') {
+                    messages.push({ role: msg.role, content: msg.content });
+                }
+            }
+            messages.push({ role: 'user', content: question });
+        }
+        return messages;
+    }
+};
+
+module.exports = {
+    normalizePathForCompare,
+    DocumentModel,
+    EditorTab,
+    TabManager,
+    WorkspaceModel,
+    TranslationCache,
+    TranslationPromptBuilder,
+    AskPromptBuilder,
+    pathToFileURL
+};

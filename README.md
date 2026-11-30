@@ -1,85 +1,103 @@
 # JuiceMD
 
-专为 **macOS 14.0+**（支持 Apple Silicon 与 Universal 架构）打造的轻量级原生 Markdown 阅读与写作应用。基于 **Swift + AppKit + WKWebView** 原生构建，整体交互与排版体验深度致敬 **Typora**，内置 AI 划词翻译、沉浸式双语对照与 AI 划词问答能力。
+跨平台轻量级 Markdown 阅读与写作应用，支持 **macOS 14.0+**（Swift + AppKit + WKWebView 原生构建，Apple Silicon & Intel Universal）与 **Windows 10/11**（Electron 桌面构建，x64 & ARM64）。整体交互与排版体验深度致敬 **Typora**，内置 AI 划词翻译、沉浸式双语对照与 AI 划词多轮问答。
 
 ## 特性一览
 
-- **macOS 原生构建**：零外部运行时依赖，体积小巧、启动迅速，提供 `arm64` 及 Universal（`arm64` + `x86_64`）打包支持。
-- **浏览器式多标签栏**：同时打开多个 Markdown 文档，支持拖拽排序、独立滚动位置记忆、同名文件自动标注父目录、右键菜单（关闭其他 / 关闭右侧 / 复制路径 / 在访达中显示）与中键快速关闭。
+- **双平台原生体验**：
+  - **macOS**：Swift + AppKit + WKWebView 原生构建，零外部运行时依赖，提供 Universal（`arm64` + `x86_64`）`.dmg`。
+  - **Windows**：Windows 10/11 现代一体化无边框标题栏（自动适配深浅主题与 DPI 缩放）、左上角集成完整菜单、Windows Hello/DPAPI (`safeStorage`) 安全密钥存储、资源管理器集成与回收站删除，提供 `Setup.exe` 安装版与 `Portable.exe` 绿色便携版（`x64` & `arm64`）。
+- **浏览器式多标签栏**：同时打开多个 Markdown 文档，支持拖拽排序、独立滚动位置记忆、同名文件自动标注父目录、右键菜单（关闭其他 / 关闭右侧 / 复制路径 / 在访达或文件资源管理器中显示）与中键快速关闭。
 - **Typora 风格无缝实时预览**：阅读与编辑共享同一画布；点击标题、段落、代码块、公式块或表格即可原地编辑，失焦或按 `Esc` 立即恢复纯净排版。
-- **只读阅读与源码模式**：支持一键切换只读阅读模式（`⌘⇧R`，锁定编辑、单击跳转链接）与带行号的源代码模式（`⌘/`）。
+- **只读阅读与源码模式**：支持一键切换只读阅读模式（macOS `⌘⇧R` / Windows `Ctrl+Shift+R`，锁定编辑、单击跳转链接）与带行号的源代码模式（`⌘/` / `Ctrl+/`）。
 - **AI 阅读增强（可选）**：
-  - **划词即时翻译 (`⌥T`)**：流式输出译文，自动识别中英互译与多种目标语言，支持直接替换原文或复制。
-  - **沉浸式双语对照 (`⌃⌘T`)**：按视口分批智能翻译段落与表格单元格，支持本地翻译缓存与一键切换对照视图。
-  - **AI 划词多轮问答 (`⌥A`)**：结合选中文本与上下文进行多轮对话，支持思考过程折叠展示。
-  - **自定义模型与本地缓存**：兼容 DeepSeek 及标准 OpenAI `/v1` 接口；模型列表拉取后持久化保存，所有 API Key 存储在系统钥匙串中（含本地私有权限存储回退）。
-- **经典侧边栏 (`⌘⇧L`)**：
-  - **文件树（Files）**：打开文件夹作为工作区、关键词实时过滤、新建文件/子文件夹、重命名、移到废纸篓、在访达中显示及最近打开记录。
+  - **划词即时翻译 (`⌥T` / `Alt+T`)**：流式输出译文，自动识别中英互译与多种目标语言，支持直接替换原文或复制。
+  - **沉浸式双语对照 (`⌃⌘T` / `Ctrl+Alt+T`)**：按视口分批智能翻译段落与表格单元格，支持本地翻译缓存与一键切换对照视图。
+  - **AI 划词多轮问答 (`⌥A` / `Alt+A`)**：结合选中文本与上下文进行多轮对话，支持思考过程折叠展示。
+  - **自定义模型与本地缓存**：兼容 DeepSeek 及标准 OpenAI `/v1` 接口；模型列表拉取后持久化保存，密钥与本地缓存均安全存储在系统本地目录。
+- **经典侧边栏 (`⌘⇧L` / `Ctrl+Shift+L`)**：
+  - **文件树（Files）**：打开文件夹作为工作区、关键词实时过滤、新建文件/子文件夹、重命名、移到废纸篓/回收站及最近打开记录。
   - **实时大纲（Outline）**：自动提取 H1–H6 目录，支持滚动高亮定位（Scroll-Spy）与平滑跳转。
-- **6 套精选主题**：**GitHub**、**Newsprint**、**Pixyll**、**Gothic**、**Night** 与专属 **Carbon** 深色主题，并自动联动 macOS 原生窗口外观。
+- **6 套精选主题**：**GitHub**、**Newsprint**、**Pixyll**、**Gothic**、**Night** 与专属 **Carbon** 深色主题，并自动联动 macOS 原生外观与 Windows 标题栏控制按钮配色。
 - **100% 离线 Markdown 扩展**：GFM 表格（悬浮对齐与增删行列工具栏）、可点击任务列表、脚注、YAML Front Matter、`[TOC]`、GitHub Callouts、16+ 语言语法高亮、离线 LaTeX 数学公式与 Mermaid 图表渲染。
-- **原生 macOS 集成**：访达双击打开、拖放 `.md`/文件夹/本地图片、相对路径图片加载、外部编辑自动热重载，以及原生 **PDF**、独立 **HTML** 导出和系统打印（`⌘P`）。
+- **系统深度集成**：文件双击关联打开、拖放 `.md`/文件夹/本地图片、相对路径图片加载（含 UTF-16LE/UTF-8 BOM 自动识别）、外部编辑自动热重载，以及原生 **PDF**、独立 **HTML** 导出和打印。
 
 ## 安装方法
 
-### 方式一：下载预编译 DMG（推荐）
+### 方式一：下载预编译安装包（推荐）
 
-前往仓库的 **Releases** 页面下载最新的 `JuiceMD-*-macOS-universal.dmg`，打开后将 `JuiceMD.app` 拖入「应用程序（Applications）」文件夹即可。
+前往仓库的 **Releases** 页面下载对应系统版本：
+
+- **macOS**：`JuiceMD-*-macOS-universal.dmg`（支持 M 系列 & Intel Mac），打开后将 `JuiceMD.app` 拖入「应用程序（Applications）」文件夹。
+- **Windows**：
+  - 安装版：`JuiceMD-*-Windows-x64-Setup.exe`（或 ARM64 版 `arm64-Setup.exe`）
+  - 便携版：`JuiceMD-*-Windows-x64-Portable.exe`（免安装双击即用）
 
 > [!NOTE]
-> 由于开源版本目前使用 Ad-hoc 签名而未经过 Apple Developer ID 公证，首次从浏览器下载打开时若 macOS 提示“无法验证开发者”或“已损坏”：
-> 1. 在终端运行：
->    ```bash
->    xattr -cr /Applications/JuiceMD.app
->    ```
-> 2. 或打开「系统设置 → 隐私与安全性」，点击底部的「仍要打开」。
+> - **macOS 首次打开提示**：开源版本目前使用 Ad-hoc 签名而未经过 Apple Developer ID 公证。若提示“无法验证开发者”或“已损坏”，请运行 `xattr -cr /Applications/JuiceMD.app`，或在「系统设置 → 隐私与安全性」点击「仍要打开」。
+> - **Windows SmartScreen 提示**：开源版本未使用商业 Authenticode 证书签名，首次运行若出现 Windows Defender SmartScreen 拦截，点击「更多信息 → 仍要运行」即可。
 
 ### 方式二：从源码构建
 
-**环境要求**：macOS 14.0 (Sonoma)+，Xcode 15+ / Swift 5.9+ 工具链。
+```bash
+git clone https://github.com/cht-ux/JuiceMD.git
+cd JuiceMD
+```
+
+#### macOS 构建与测试
+环境要求：macOS 14.0+，Xcode 15+ / Swift 5.9+。
 
 ```bash
-# 克隆仓库
-git clone https://github.com/<your-username>/JuiceMD.git
-cd JuiceMD
+make app            # 构建本机 arm64: dist/JuiceMD.app
+make app-universal  # 构建 Universal (arm64 + x86_64): dist/JuiceMD.app
+make dmg            # 打包 Universal DMG
+make test           # 运行 macOS Swift + JS 单元测试
+```
 
-# 1. 编译本机架构 (arm64) App：产物位于 dist/JuiceMD.app
-make app
+#### Windows 构建与测试
+环境要求：Windows 10/11，Node.js 20+。
 
-# 2. 编译 Universal (Apple Silicon + Intel) App
-make app-universal
-
-# 3. 编译并打包 Universal DMG：产物位于 dist/JuiceMD-1.0.0-macOS-universal.dmg
-make dmg
-
-# 4. 启动应用
-open dist/JuiceMD.app
-
-# 5. 运行单元测试（Swift 核心逻辑 + JavaScriptCore 渲染引擎测试）
-make test
+```bash
+cd windows
+npm install
+npm start           # 开发模式直接启动 Windows 应用
+npm test            # 运行 Windows 核心模块与渲染引擎测试
+npm run dist:x64    # 打包 Windows x64 Setup.exe 与 Portable.exe (输出到 windows/dist)
+npm run dist:arm64  # 打包 Windows ARM64 Setup.exe 与 Portable.exe
 ```
 
 ## 常用快捷键
 
-| 快捷键 | 功能 |
-| :--- | :--- |
-| `⌘T` / `⌘W` | 新建标签页 / 关闭当前标签页 |
-| `⌘⇧[` / `⌘⇧]` / `⌃Tab` | 切换上一个 / 下一个标签页 |
-| `⌘O` / `⌥⌘O` | 打开文件 / 打开文件夹 |
-| `⌘⇧O` | 快速打开工作区文件 |
-| `⌘S` / `⌘⇧S` | 保存 / 另存为 |
-| `⌘⇧L` | 显示或隐藏侧边栏 |
-| `⌘/` | 切换源代码模式 |
-| `⌘⇧R` | 切换只读阅读模式 |
-| `⌥T` / `⌥A` | 划词翻译 / AI 划词问答 |
-| `⌃⌘T` | 开关沉浸式双语对照阅读 |
-| `F8` / `F9` | 专注模式 / 打字机模式 |
-| `⌘F` / `⌥⌘F` | 查找 / 查找并替换 |
-| `⌘1` ~ `⌘6` / `⌘0` | 设置 1~6 级标题 / 正文段落 |
-| `⌘B` / `⌘I` / `⌘U` / `⌘K` | 加粗 / 斜体 / 下划线 / 插入链接 |
-| `⌘=` / `⌘-` / `⌥⌘0` | 放大 / 缩小 / 重置字号 |
-| `⌘,` | 打开设置 |
-| `⌘P` | 打印文档 |
+| macOS | Windows | 功能 |
+| :--- | :--- | :--- |
+| `⌘T` / `⌘W` | `Ctrl+T` / `Ctrl+W` | 新建标签页 / 关闭当前标签页 |
+| `⌘⇧[` / `⌘⇧]` / `⌃Tab` | `Ctrl+Shift+[` / `Ctrl+Shift+]` / `Ctrl+Tab` | 切换上一个 / 下一个标签页 |
+| `⌘O` / `⌥⌘O` | `Ctrl+O` / `Ctrl+Alt+O` | 打开文件 / 打开文件夹 |
+| `⌘⇧O` | `Ctrl+Shift+O` | 快速打开工作区文件 |
+| `⌘S` / `⌘⇧S` | `Ctrl+S` / `Ctrl+Shift+S` | 保存 / 另存为 |
+| `⌘⇧L` | `Ctrl+Shift+L` | 显示或隐藏侧边栏 |
+| `⌘/` | `Ctrl+/` | 切换源代码模式 |
+| `⌘⇧R` | `Ctrl+Shift+R` | 切换只读阅读模式 |
+| `⌥T` / `⌥A` | `Alt+T` / `Alt+A` | 划词翻译 / AI 划词问答 |
+| `⌃⌘T` | `Ctrl+Alt+T` | 开关沉浸式双语对照阅读 |
+| `F8` / `F9` | `F8` / `F9` | 专注模式 / 打字机模式 |
+| `⌘F` / `⌥⌘F` | `Ctrl+F` / `Ctrl+H` (或 `Ctrl+Alt+F`) | 查找 / 查找并替换 |
+| `⌘1` ~ `⌘6` / `⌘0` | `Ctrl+1` ~ `Ctrl+6` / `Ctrl+0` | 设置 1~6 级标题 / 正文段落 |
+| `⌘B` / `⌘I` / `⌘U` / `⌘K` | `Ctrl+B` / `Ctrl+I` / `Ctrl+U` / `Ctrl+K` | 加粗 / 斜体 / 下划线 / 插入链接 |
+| `⌘=` / `⌘-` / `⌥⌘0` | `Ctrl+=` / `Ctrl+-` / `Ctrl+Alt+0` | 放大 / 缩小 / 重置字号 |
+| `⌘,` | `Ctrl+,` | 打开设置 |
+| `⌘P` | `Ctrl+P` | 打印文档 |
+
+## 更新日志
+
+### v1.1.0
+- 新增完整 **Windows 10/11 桌面端适配**（Electron + x64 & ARM64 NSIS 安装包 / Portable 便携版）
+- 实现跨平台共享前端架构：自动映射 `Ctrl`/`Alt` 快捷键与提示文案、Windows 一体化标题栏控制按钮适配、内嵌菜单按钮及 Fluent/Segoe UI 字体系统
+- 支持 Windows 文件双击关联、资源管理器拖放、回收站删除、Windows DPAPI 安全密钥存储与 UTF-16LE BOM 文件自动读取
+- 扩充 GitHub Actions CI & Release 工作流：同步自动构建与发布 macOS DMG 与 Windows x64/ARM64 安装包
+
+### v1.0.0
+- 首个开源版本：macOS Apple Silicon & Universal 原生 Typora 风格 Markdown 阅读与写作应用
 
 ## 开源协议
 

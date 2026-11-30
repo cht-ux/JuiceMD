@@ -1,0 +1,309 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const {
+    DocumentModel,
+    TabManager,
+    WorkspaceModel,
+    TranslationCache,
+    TranslationPromptBuilder,
+    AskPromptBuilder
+} = require('../src/core');
+const { Preferences } = require('../src/preferences');
+const { SecretStore } = require('../src/secret-store');
+const { endpointURL, modelsURL } = require('../src/translation-service');
+const { buildMenuTemplate } = require('../src/menu-builder');
+
+function withTempDir(fn) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'juicemd-win-test-'));
+    try {
+        return fn(dir);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+}
+
+function makeFrontendVM() {
+    const ctx = { console };
+    ctx.window = ctx;
+    vm.createContext(ctx);
+    const jsDir = path.resolve(__dirname, '..', '..', 'Sources', 'JuiceMD', 'Resources', 'js');
+    for (const file of [
+        'syntax-highlight.js',
+        'math-renderer.js',
+        'mermaid-renderer.js',
+        'markdown-parser.js',
+        'selection-toolbar.js'
+    ]) {
+        const src = fs.readFileSync(path.join(jsDir, file), 'utf8');
+        vm.runInContext(src, ctx, { filename: file });
+    }
+    return ctx;
+}
+
+test('DocumentModel loads UTF-8 / UTF-16LE / UTF-8 BOM and saves atomically', () => {
+    withTempDir((tempDir) => {
+        const filePath = path.join(tempDir, 'note.md');
+        fs.writeFileSync(filePath, '\uFEFF# 你好 JuiceMD\n\n测试正文', 'utf8');
+
+        const doc = new DocumentModel();
+        const loaded = doc.load(filePath);
+        assert.equal(loaded, '# 你好 JuiceMD\n\n测试正文');
+        assert.equal(doc.title, 'note.md');
+        assert.equal(doc.isDirty, false);
+
+        const updated = '# 更新后的标题\n\n新段落';
+        const savedPath = doc.save(updated);
+        assert.equal(savedPath, path.resolve(filePath));
+        assert.equal(fs.readFileSync(filePath, 'utf8'), updated);
+
+        // UTF-16 LE BOM file (common from Windows Notepad/PowerShell)
+        const utf16Path = path.join(tempDir, 'win-utf16.md');
+        const bom16 = Buffer.from([0xff, 0xfe]);
+        const body16 = Buffer.from('# Windows UTF16\r\n内容', 'utf16le');
+        fs.writeFileSync(utf16Path, Buffer.concat([bom16, body16]));
+        const doc16 = new DocumentModel();
+        assert.equal(doc16.load(utf16Path), '# Windows UTF16\r\n内容');
+    });
+});
+
+test('DocumentModel resolves relative, encoded, and file:// asset paths', () => {
+    withTempDir((tempDir) => {
+        const imgDir = path.join(tempDir, 'images');
+        fs.mkdirSync(imgDir, { recursive: true });
+        const imgFile = path.join(imgDir, 'diagram 1.png');
+        fs.writeFileSync(imgFile, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+
+        const resolvedRel = DocumentModel.resolveLocalAssetURL('./images/diagram%201.png?v=1#top', tempDir);
+        assert.equal(resolvedRel, path.resolve(imgFile));
+
+        const resolvedAbs = DocumentModel.resolveLocalAssetURL(imgFile, '');
+        assert.equal(resolvedAbs, path.resolve(imgFile));
+
+        const missing = DocumentModel.resolveLocalAssetURL('./images/missing.png', tempDir);
+        assert.equal(missing, null);
+    });
+});
+
+test('WorkspaceModel scans Markdown files cleanly and ignores dotfiles / node_modules', () => {
+    withTempDir((tempDir) => {
+        const sub = path.join(tempDir, 'docs');
+        const git = path.join(tempDir, '.git');
+        const nm = path.join(tempDir, 'node_modules');
+        fs.mkdirSync(sub, { recursive: true });
+        fs.mkdirSync(git, { recursive: true });
+        fs.mkdirSync(nm, { recursive: true });
+
+        fs.writeFileSync(path.join(tempDir, 'README.md'), '# Root', 'utf8');
+        fs.writeFileSync(path.join(sub, 'guide.markdown'), '# Nested', 'utf8');
+        fs.writeFileSync(path.join(tempDir, 'binary.bin'), 'ignored', 'utf8');
+        fs.writeFileSync(path.join(git, 'secret.md'), 'hidden', 'utf8');
+        fs.writeFileSync(path.join(nm, 'pkg.md'), 'hidden', 'utf8');
+
+        const ws = new WorkspaceModel(tempDir);
+        const tree = ws.scanTree();
+        assert.equal(tree.length, 2);
+        assert.equal(tree[0].isDirectory, true);
+        assert.equal(tree[0].name, 'docs');
+        assert.deepEqual(tree[0].children.map(c => c.name), ['guide.markdown']);
+        assert.equal(tree[0].children[0].relativePath, 'docs/guide.markdown');
+        assert.equal(tree[1].isDirectory, false);
+        assert.equal(tree[1].name, 'README.md');
+    });
+});
+
+test('WorkspaceModel creates, renames, and creates folders cleanly', () => {
+    withTempDir((tempDir) => {
+        const created = WorkspaceModel.createMarkdownFile(tempDir, '架构笔记');
+        assert.equal(path.basename(created), '架构笔记.md');
+        assert.ok(fs.existsSync(created));
+        assert.ok(fs.readFileSync(created, 'utf8').startsWith('# 架构笔记'));
+
+        const renamed = WorkspaceModel.renameItem(created, '系统设计.md');
+        assert.equal(path.basename(renamed), '系统设计.md');
+        assert.ok(fs.existsSync(renamed));
+        assert.ok(!fs.existsSync(created));
+
+        const sub = WorkspaceModel.createFolder(tempDir, '子目录');
+        assert.ok(fs.statSync(sub).isDirectory());
+    });
+});
+
+test('TabManager handles welcome placeholder reuse, duplicate filename disambiguation, reorder, and closing', () => {
+    withTempDir((tempDir) => {
+        const tm = new TabManager();
+        const welcome = tm.newUntitledTab('# Welcome', true);
+        assert.equal(tm.tabs.length, 1);
+        assert.equal(tm.activeTabID, welcome.id);
+
+        const dirA = path.join(tempDir, 'alpha');
+        const dirB = path.join(tempDir, 'beta');
+        fs.mkdirSync(dirA, { recursive: true });
+        fs.mkdirSync(dirB, { recursive: true });
+        const fileA = path.join(dirA, 'README.md');
+        const fileB = path.join(dirB, 'README.md');
+        fs.writeFileSync(fileA, '# Alpha', 'utf8');
+        fs.writeFileSync(fileB, '# Beta', 'utf8');
+
+        const docA = new DocumentModel();
+        docA.load(fileA);
+        const resA = tm.openFileTab(fileA, docA);
+        assert.equal(resA.reusedExisting, false);
+        assert.equal(tm.tabs.length, 1);
+
+        const docB = new DocumentModel();
+        docB.load(fileB);
+        const resB = tm.openFileTab(fileB, docB);
+        assert.equal(resB.reusedExisting, false);
+        assert.equal(tm.tabs.length, 2);
+        assert.equal(tm.activeTabID, resB.tab.id);
+
+        const descs = tm.descriptors();
+        assert.equal(descs[0].disambiguator, 'alpha');
+        assert.equal(descs[1].disambiguator, 'beta');
+
+        const docA2 = new DocumentModel();
+        docA2.load(fileA);
+        const resA2 = tm.openFileTab(fileA, docA2);
+        assert.equal(resA2.reusedExisting, true);
+        assert.equal(tm.tabs.length, 2);
+        assert.equal(tm.activeTabID, resA.tab.id);
+
+        tm.reorderTab(resB.tab.id, 0);
+        assert.deepEqual(tm.tabs.map(t => t.id), [resB.tab.id, resA.tab.id]);
+        tm.selectRelative(1);
+        assert.equal(tm.activeTabID, resB.tab.id);
+
+        const remaining = tm.closeTab(resB.tab.id);
+        assert.equal(remaining.id, resA.tab.id);
+        assert.equal(tm.tabs.length, 1);
+    });
+});
+
+test('TranslationCache, PromptBuilders, Preferences, SecretStore & URL helpers work cohesively', () => {
+    withTempDir((tempDir) => {
+        const cacheFile = path.join(tempDir, 'cache.json');
+        const cache = new TranslationCache(cacheFile, 3);
+        cache.set('Hello world', '你好世界', 'zh-CN', 'technical', 'deepseek-chat');
+        assert.equal(cache.get('Hello world', 'zh-CN', 'technical', 'deepseek-chat'), '你好世界');
+        assert.equal(cache.count, 1);
+
+        const cache2 = new TranslationCache(cacheFile, 3);
+        assert.equal(cache2.get('Hello world', 'zh-CN', 'technical', 'deepseek-chat'), '你好世界');
+        cache2.clear();
+        assert.equal(cache2.count, 0);
+
+        assert.equal(TranslationPromptBuilder.detectAutoTargetLanguage('Use `API` with JSON'), '简体中文');
+        assert.equal(TranslationPromptBuilder.detectAutoTargetLanguage('这是一个测试段落'), 'English');
+        assert.equal(TranslationPromptBuilder.shouldSkipTranslation('`let x = 1`'), true);
+        assert.equal(TranslationPromptBuilder.shouldSkipTranslation('12345'), true);
+        assert.equal(TranslationPromptBuilder.shouldSkipTranslation('Use `API` for **fast** rendering'), false);
+
+        const items = [
+            { id: 'b0_p', text: 'Use `API` and $E=mc^2$.' },
+            { id: 'b1_td0_0', text: '**Fast** [docs](https://example.com)' }
+        ];
+        const { system, user } = TranslationPromptBuilder.buildBatchMessages(items, 'auto', 'technical');
+        assert.ok(system.includes('行内代码'));
+        assert.ok(user.includes('<<<b0_p>>>'));
+
+        const simulated = [
+            '```',
+            '<<<b0_p>>>',
+            '使用 `API` 与 $E=mc^2$。',
+            '',
+            '<<<b1_td0_0>>>',
+            '**快速** [文档](https://example.com)',
+            '```'
+        ].join('\n');
+        const parsed = TranslationPromptBuilder.parseBatchResponse(simulated, ['b0_p', 'b1_td0_0']);
+        assert.equal(parsed.b0_p, '使用 `API` 与 $E=mc^2$。');
+        assert.equal(parsed.b1_td0_0, '**快速** [文档](https://example.com)');
+
+        const k1 = TranslationCache.makeKey('Agent', 'zh-CN', 'technical', 'deepseek-chat', '');
+        const k2 = TranslationCache.makeKey('Agent', 'zh-CN', 'technical', 'deepseek-chat', '把 Agent 译为智能体');
+        assert.notEqual(k1, k2);
+
+        const firstTurn = AskPromptBuilder.buildMessages({
+            selectedText: 'let x = 1',
+            question: '解释这行代码',
+            history: [],
+            systemPrompt: '用极简风格回答',
+            docTitle: 'Swift.md',
+            surroundingContext: '变量声明示例'
+        });
+        assert.equal(firstTurn.length, 2);
+        assert.equal(firstTurn[0].content, '用极简风格回答');
+        assert.ok(firstTurn[1].content.includes('Swift.md'));
+
+        // SecretStore encrypted + masked flow
+        const mockSafeStorage = {
+            isEncryptionAvailable: () => true,
+            encryptString: (s) => Buffer.from(`ENC:${s}`, 'utf8'),
+            decryptString: (b) => b.toString('utf8').replace(/^ENC:/, '')
+        };
+        const secrets = new SecretStore(path.join(tempDir, '.secrets.json'), mockSafeStorage);
+        secrets.deepSeekAPIKey = 'sk-1234567890abcdef';
+        assert.equal(secrets.deepSeekAPIKey, 'sk-1234567890abcdef');
+        assert.equal(secrets.maskedAPIKey, 'sk-1••••••••cdef');
+
+        const prefs = new Preferences(path.join(tempDir, 'prefs.json'));
+        prefs.theme = 'carbon';
+        prefs.pageWidth = '1120';
+        const dict = prefs.toDictionary(secrets, { cache: cache2, sessionTokens: 0, sessionTranslatedUnits: 0 });
+        assert.equal(dict.theme, 'carbon');
+        assert.equal(dict.pageWidth, '1120');
+        assert.equal(dict.translation.hasApiKey, true);
+
+        assert.equal(endpointURL('https://api.deepseek.com'), 'https://api.deepseek.com/v1/chat/completions');
+        assert.equal(modelsURL('https://api.openai.com/v1/'), 'https://api.openai.com/v1/models');
+    });
+});
+
+test('Shared frontend Markdown/Math/Mermaid/Syntax/Style engines & Windows menu build cleanly', () => {
+    const ctx = makeFrontendVM();
+    const sample = [
+        '---',
+        'title: Windows Parity',
+        '---',
+        '',
+        '# 主标题',
+        '',
+        '[TOC]',
+        '',
+        '这是 **加粗**、==高亮==、`code` 和 $x^2 + y^2 = z^2$。',
+        '',
+        '```mermaid',
+        'flowchart TD',
+        '    A[开始] --> B[完成]',
+        '```'
+    ].join('\n');
+    ctx.SAMPLE = sample;
+    const res = vm.runInContext('CarbonMarkdown.renderDocument(SAMPLE, {})', ctx);
+    assert.equal(res.outline.length, 1);
+    assert.ok(res.html.includes('md-meta-block'));
+    assert.ok(res.html.includes('data-toc-target="主标题"'));
+    assert.ok(res.html.includes('<mark>高亮</mark>'));
+    assert.ok(res.html.includes('m-sup'));
+    assert.ok(res.html.includes('carbon-mermaid-svg'));
+
+    const safe = vm.runInContext('CarbonMarkdown.renderInline("[x](javascript:alert(1)) <script>1</script> **ok**", {})', ctx);
+    assert.ok(!safe.includes('javascript:'));
+    assert.ok(!safe.includes('<script>'));
+    assert.ok(safe.includes('<strong>ok</strong>'));
+
+    const styled = vm.runInContext('CarbonStyle.applySpanStyle("重点", { color: "#e5484d" })', ctx);
+    assert.equal(styled, '<span style="color:#e5484d">重点</span>');
+
+    // Verify Windows menu template structure builds cleanly without macOS glyphs
+    const dummyHandlers = new Proxy({}, { get: () => () => {} });
+    const template = buildMenuTemplate(dummyHandlers, 'carbon');
+    assert.equal(template.length, 8);
+    assert.ok(!JSON.stringify(template).includes('⌘'));
+});

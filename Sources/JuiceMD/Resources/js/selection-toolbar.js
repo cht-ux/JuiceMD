@@ -272,18 +272,25 @@
             this._bindEvents();
         }
 
+        _fmtKey(text) {
+            return (global.JuicePlatform && typeof global.JuicePlatform.formatShortcutText === 'function')
+                ? global.JuicePlatform.formatShortcutText(text)
+                : text;
+        }
+
         _buildUI() {
             const el = this.toolbarEl;
+            const k = (s) => this._fmtKey(s);
             el.innerHTML = `
                 <div class="sel-tb-row">
-                    <button type="button" class="sel-btn" data-act="copy" title="复制 (⌘C)">复制</button>
-                    <button type="button" class="sel-btn sel-edit-only" data-act="cut" title="剪切 (⌘X)">剪切</button>
-                    <button type="button" class="sel-btn sel-edit-only" data-act="paste" title="粘贴替换 (⌘V)">粘贴</button>
+                    <button type="button" class="sel-btn" data-act="copy" title="${k('复制 (⌘C)')}">复制</button>
+                    <button type="button" class="sel-btn sel-edit-only" data-act="cut" title="${k('剪切 (⌘X)')}">剪切</button>
+                    <button type="button" class="sel-btn sel-edit-only" data-act="paste" title="${k('粘贴替换 (⌘V)')}">粘贴</button>
                     <span class="sel-sep sel-edit-only"></span>
-                    <button type="button" class="sel-btn sel-icon sel-edit-only" data-act="bold" title="加粗 (⌘B)"><b>B</b></button>
-                    <button type="button" class="sel-btn sel-icon sel-edit-only" data-act="italic" title="倾斜 (⌘I)"><i>I</i></button>
-                    <button type="button" class="sel-btn sel-icon sel-edit-only" data-act="underline" title="下划线 (⌘U)"><u>U</u></button>
-                    <button type="button" class="sel-btn sel-icon sel-edit-only" data-act="strike" title="中划线 (⌘⇧X)"><s>S</s></button>
+                    <button type="button" class="sel-btn sel-icon sel-edit-only" data-act="bold" title="${k('加粗 (⌘B)')}"><b>B</b></button>
+                    <button type="button" class="sel-btn sel-icon sel-edit-only" data-act="italic" title="${k('倾斜 (⌘I)')}"><i>I</i></button>
+                    <button type="button" class="sel-btn sel-icon sel-edit-only" data-act="underline" title="${k('下划线 (⌘U)')}"><u>U</u></button>
+                    <button type="button" class="sel-btn sel-icon sel-edit-only" data-act="strike" title="${k('中划线 (⌘⇧X)')}"><s>S</s></button>
                     <button type="button" class="sel-btn sel-icon sel-edit-only" data-act="code" title="行内代码"><code>&lt;/&gt;</code></button>
                     <span class="sel-sep sel-edit-only"></span>
                     <button type="button" class="sel-btn sel-drop sel-edit-only" data-panel="font" title="修改字体">字体 ▾</button>
@@ -295,12 +302,12 @@
                         <span class="sel-fill-swatch" id="sel-fill-color-bar">bg</span>
                     </button>
                     <span class="sel-sep sel-edit-only"></span>
-                    <button type="button" class="sel-btn sel-icon sel-edit-only" data-panel="link" title="添加超链接 (⌘K)">🔗</button>
+                    <button type="button" class="sel-btn sel-icon sel-edit-only" data-panel="link" title="${k('添加超链接 (⌘K)')}">🔗</button>
                     <button type="button" class="sel-btn sel-icon sel-edit-only" data-act="math" title="转为行内公式 ($...$)">Σ</button>
                     <button type="button" class="sel-btn sel-icon sel-edit-only" data-act="clear" title="清除所有格式与样式">清除</button>
                     <span class="sel-sep"></span>
-                    <button type="button" class="sel-btn sel-icon" data-panel="translate" title="翻译选中文字 (⌥T)">译</button>
-                    <button type="button" class="sel-btn sel-icon" data-panel="ask" title="AI 询问选中文字 (⌥A)">问</button>
+                    <button type="button" class="sel-btn sel-icon" data-panel="translate" title="${k('翻译选中文字 (⌥T)')}">译</button>
+                    <button type="button" class="sel-btn sel-icon" data-panel="ask" title="${k('AI 询问选中文字 (⌥A)')}">问</button>
                     <button type="button" class="sel-btn sel-icon" data-act="find" title="在文档中查找所选文字">🔍</button>
                     <span class="sel-count" id="sel-char-count">0 字</span>
                 </div>
@@ -351,7 +358,7 @@
                     this.hide();
                     return;
                 }
-                if (e.shiftKey || e.metaKey) {
+                if (e.shiftKey || e.metaKey || e.ctrlKey) {
                     clearTimeout(this._showTimer);
                     this._showTimer = setTimeout(() => this.refreshFromSelection(), 40);
                 }
@@ -1079,7 +1086,7 @@
             }
 
             if (this.editor.readOnly) {
-                this.onToast('当前处于只读阅读模式 (按 ⌘⇧R 解锁)');
+                this.onToast(this._fmtKey('当前处于只读阅读模式 (按 ⌘⇧R 解锁)'));
                 return;
             }
 

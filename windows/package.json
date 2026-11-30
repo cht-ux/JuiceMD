@@ -1,0 +1,72 @@
+{
+  "name": "juicemd-windows",
+  "version": "1.1.0",
+  "description": "JuiceMD — Typora-inspired native desktop Markdown reader & editor for Windows, with AI translation & Ask AI",
+  "main": "src/main.js",
+  "license": "MIT",
+  "author": "JuiceMD Contributors",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/core.test.js",
+    "lint": "node scripts/check-syntax.js",
+    "icon": "node scripts/generate-win-icon.js build/icon.ico",
+    "pack:dir": "node scripts/generate-win-icon.js build/icon.ico && electron-builder --win --x64 --dir",
+    "dist:x64": "node scripts/generate-win-icon.js build/icon.ico && electron-builder --win nsis portable --x64",
+    "dist:arm64": "node scripts/generate-win-icon.js build/icon.ico && electron-builder --win nsis portable --arm64",
+    "dist": "npm run dist:x64 && npm run dist:arm64"
+  },
+  "devDependencies": {
+    "electron": "^34.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.juicemd.app",
+    "productName": "JuiceMD",
+    "copyright": "Copyright © 2026 JuiceMD Contributors",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../Sources/JuiceMD/Resources",
+        "to": "WebResources"
+      },
+      {
+        "from": "../Samples",
+        "to": "Samples"
+      }
+    ],
+    "fileAssociations": [
+      {
+        "ext": ["md", "markdown", "mdown", "mkd", "mkdn", "mdx"],
+        "name": "Markdown Document",
+        "description": "Markdown 文档",
+        "role": "Editor"
+      }
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "JuiceMD",
+      "artifactName": "JuiceMD-${version}-Windows-${arch}-Setup.${ext}"
+    },
+    "portable": {
+      "artifactName": "JuiceMD-${version}-Windows-${arch}-Portable.${ext}"
+    }
+  }
+}

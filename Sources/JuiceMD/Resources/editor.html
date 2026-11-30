@@ -58,8 +58,11 @@
 
         <!-- Main Editor Area -->
         <main id="main">
-            <!-- Browser-Style Document Tab Bar & Unified macOS Titlebar -->
+            <!-- Browser-Style Document Tab Bar & Unified Window Titlebar -->
             <header id="titlebar" class="browser-tabbar" data-window-drag="true">
+                <button type="button" class="tb-btn win-menu-btn" id="btn-win-menu" title="菜单 (Alt)">
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
+                </button>
                 <div class="titlebar-left-spacer" data-window-drag="true"></div>
                 <div class="tab-strip-shell" data-window-drag="true">
                     <div id="tab-strip" class="tab-strip" role="tablist" data-window-drag="true"></div>
@@ -80,6 +83,7 @@
                         <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><path d="M2 8s2.4-4 6-4 6 4 6 4-2.4 4-6 4-6-4-6-4z" stroke="currentColor" stroke-width="1.25"/><circle cx="8" cy="8" r="1.8" stroke="currentColor" stroke-width="1.25"/></svg>
                     </button>
                 </div>
+                <div class="titlebar-win-controls-spacer" data-window-drag="true"></div>
             </header>
 
             <!-- Floating Find & Replace Bar (Typora Style) -->
@@ -344,7 +348,7 @@
                                     <button type="button" id="btn-toggle-key-vis" class="settings-sub-btn">显示</button>
                                     <button type="button" id="btn-clear-key" class="settings-sub-btn hidden">清除</button>
                                 </div>
-                                <div class="settings-help">密钥仅保存在本机私密存储（权限 0600），所有请求均由 macOS 原生层发出。</div>
+                                <div class="settings-help">密钥仅保存在本机安全存储中，所有请求均由本地原生桌面层直接发出。</div>
                             </div>
 
                             <div class="settings-two-col">
@@ -495,6 +499,19 @@
             <div class="settings-footer">
                 <button type="button" id="btn-settings-cancel" class="settings-sub-btn">取消</button>
                 <button type="button" id="btn-settings-save" class="settings-primary-btn">保存设置</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Input Prompt Modal (Used on Windows for New File / Folder / Rename) -->
+    <div id="prompt-modal-overlay" class="modal-overlay prompt-modal-overlay hidden">
+        <div class="prompt-dialog" role="dialog" aria-modal="true" aria-labelledby="prompt-dialog-title">
+            <div class="prompt-dialog-title" id="prompt-dialog-title">输入名称</div>
+            <div class="prompt-dialog-message" id="prompt-dialog-message"></div>
+            <input id="prompt-dialog-input" type="text" class="settings-input" autocomplete="off" spellcheck="false">
+            <div class="prompt-dialog-actions">
+                <button type="button" id="btn-prompt-cancel" class="settings-sub-btn">取消</button>
+                <button type="button" id="btn-prompt-confirm" class="settings-primary-btn">确定</button>
             </div>
         </div>
     </div>

@@ -3121,3 +3121,120 @@ mark.find-match.find-current {
         opacity: 1 !important;
     }
 }
+
+/* ==================== Prompt Dialog Modal (Windows New File / Folder / Rename) ==================== */
+.prompt-modal-overlay {
+    align-items: center;
+    padding-top: 0;
+}
+
+.prompt-dialog {
+    width: min(400px, 90vw);
+    background: var(--popover-bg);
+    box-shadow: var(--popover-shadow);
+    border-radius: 10px;
+    padding: 18px 20px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    color: var(--text-color);
+}
+
+.prompt-dialog-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--heading-color);
+}
+
+.prompt-dialog-message {
+    font-size: 12.5px;
+    color: var(--muted-color);
+    line-height: 1.45;
+}
+
+.prompt-dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 4px;
+}
+
+/* ==================== Default Hidden Windows Controls (macOS) ==================== */
+.win-menu-btn,
+.titlebar-win-controls-spacer {
+    display: none;
+}
+
+/* ==================== Windows Platform Layout & Scrollbar Overrides ==================== */
+html.platform-win .sidebar-drag-bar {
+    display: none;
+}
+
+html.platform-win .sidebar-tabs {
+    height: 39px;
+    padding-top: 6px;
+    align-items: flex-end;
+}
+
+html.platform-win #titlebar.browser-tabbar {
+    padding-right: 0;
+}
+
+html.platform-win .win-menu-btn {
+    display: inline-flex;
+    margin-left: 6px;
+    flex-shrink: 0;
+    -webkit-app-region: no-drag;
+}
+
+html.platform-win .titlebar-left-spacer,
+html.platform-win body:not(.sidebar-open) .titlebar-left-spacer {
+    width: 4px;
+    -webkit-app-region: drag;
+}
+
+html.platform-win .tab-strip-shell {
+    max-width: calc(100% - 296px);
+}
+
+html.platform-win .tab-strip,
+html.platform-win .doc-tab,
+html.platform-win .tab-new-btn,
+html.platform-win .titlebar-right {
+    -webkit-app-region: no-drag;
+}
+
+html.platform-win .tabbar-drag-filler {
+    -webkit-app-region: drag;
+}
+
+html.platform-win .titlebar-win-controls-spacer {
+    display: block;
+    flex-shrink: 0;
+    height: 100%;
+    width: clamp(132px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 138px))), 220px);
+    -webkit-app-region: drag;
+}
+
+/* Sleek Chromium scrollbars on Windows matching active theme */
+html.platform-win ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+
+html.platform-win ::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+html.platform-win ::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--muted-color) 32%, transparent);
+    border-radius: 4px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+}
+
+html.platform-win ::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--muted-color) 55%, transparent);
+    border: 2px solid transparent;
+    background-clip: padding-box;
+}

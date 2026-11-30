@@ -1,6 +1,49 @@
-// JuiceMD Main Application Controller & Native macOS Swift Bridge
+// JuiceMD Main Application Controller & Cross-Platform Native Desktop Bridge
 (function (global) {
     'use strict';
+
+    const IS_WIN = Boolean(
+        (global.juiceBridge && global.juiceBridge.isWindows) ||
+        (typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent || ''))
+    );
+
+    if (IS_WIN && typeof document !== 'undefined' && document.documentElement) {
+        document.documentElement.classList.add('platform-win');
+    }
+
+    function formatShortcutText(str) {
+        if (!IS_WIN || !str) return str;
+        return String(str)
+            .replace(/⌃⌘/g, 'Ctrl+Alt+')
+            .replace(/⌥⌘/g, 'Ctrl+Alt+')
+            .replace(/⌘⌥/g, 'Ctrl+Alt+')
+            .replace(/⌘⇧/g, 'Ctrl+Shift+')
+            .replace(/⌘⌃/g, 'Ctrl+Alt+')
+            .replace(/⌘/g, 'Ctrl+')
+            .replace(/⌥/g, 'Alt+')
+            .replace(/⌃/g, 'Ctrl+')
+            .replace(/⇧/g, 'Shift+')
+            .replace(/↩/g, 'Enter');
+    }
+
+    function localizePlatformUI(str) {
+        if (!IS_WIN || !str) return str;
+        return formatShortcutText(str)
+            .replace(/在访达中显示/g, '在文件资源管理器中显示')
+            .replace(/访达/g, '文件资源管理器')
+            .replace(/移到废纸篓/g, '移到回收站');
+    }
+
+    function pathBasename(p) {
+        return String(p || '').split(/[/\\]/).pop() || '';
+    }
+
+    global.JuicePlatform = {
+        isWindows: IS_WIN,
+        formatShortcutText,
+        localizePlatformUI,
+        pathBasename
+    };
 
     const THEME_LABELS = {
         github: 'GitHub',
@@ -13,12 +56,26 @@
 
     function sendToNative(action, payload) {
         try {
-            if (global.webkit && global.webkit.messageHandlers && global.webkit.messageHandlers.juicemd) {
+            if (global.juiceBridge && typeof global.juiceBridge.sendToNative === 'function') {
+                global.juiceBridge.sendToNative(action, payload || {});
+            } else if (global.webkit && global.webkit.messageHandlers && global.webkit.messageHandlers.juicemd) {
                 global.webkit.messageHandlers.juicemd.postMessage({ action, payload: payload || {} });
             }
         } catch (err) {
             console.error('Native bridge error:', err);
         }
+    }
+
+    if (IS_WIN && typeof document !== 'undefined') {
+        document.querySelectorAll('[title]').forEach((node) => {
+            const t = node.getAttribute('title');
+            if (t) node.setAttribute('title', localizePlatformUI(t));
+        });
+        document.querySelectorAll('.popover-hint-row span, .settings-label span').forEach((node) => {
+            if (node.textContent && /[⌘⌥⌃⇧↩]/.test(node.textContent)) {
+                node.textContent = formatShortcutText(node.textContent);
+            }
+        });
     }
 
     const state = {
@@ -148,7 +205,7 @@
 
     let toastTimer = null;
     function showToast(msg) {
-        el.statusToast.textContent = msg;
+        el.statusToast.textContent = localizePlatformUI(msg);
         el.statusToast.classList.add('is-visible');
         clearTimeout(toastTimer);
         toastTimer = setTimeout(() => {
@@ -175,6 +232,7 @@
         sourceGutter: el.sourceGutter,
         resolveAssetUrl,
         onToast: showToast,
+        onCopyText: (text) => sendToNative('copyText', { text }),
         onOpenLink: (href) => {
             sendToNative('openLink', { href, baseDir: state.baseDir || '' });
         },
@@ -244,8 +302,8 @@
         e.preventDefault();
         selectionToolbar.currentTarget = target;
         const items = [
-            { label: '翻译选中内容 (⌥T)', onClick: () => selectionToolbar.triggerTranslateShortcut() },
-            { label: 'AI 询问选中内容 (⌥A)', onClick: () => selectionToolbar.triggerAskShortcut() },
+            { label: formatShortcutText('翻译选中内容 (⌥T)'), onClick: () => selectionToolbar.triggerTranslateShortcut() },
+            { label: formatShortcutText('AI 询问选中内容 (⌥A)'), onClick: () => selectionToolbar.triggerAskShortcut() },
             { sep: true },
             { label: '复制', onClick: () => selectionToolbar._executeAction('copy') }
         ];
@@ -253,10 +311,10 @@
             items.push({ label: '剪切', onClick: () => selectionToolbar._executeAction('cut') });
             items.push({ label: '粘贴替换', onClick: () => selectionToolbar._executeAction('paste') });
             items.push({ sep: true });
-            items.push({ label: '加粗 (⌘B)', onClick: () => selectionToolbar._executeAction('bold') });
-            items.push({ label: '倾斜 (⌘I)', onClick: () => selectionToolbar._executeAction('italic') });
-            items.push({ label: '下划线 (⌘U)', onClick: () => selectionToolbar._executeAction('underline') });
-            items.push({ label: '中划线 (⌘⇧X)', onClick: () => selectionToolbar._executeAction('strike') });
+            items.push({ label: formatShortcutText('加粗 (⌘B)'), onClick: () => selectionToolbar._executeAction('bold') });
+            items.push({ label: formatShortcutText('倾斜 (⌘I)'), onClick: () => selectionToolbar._executeAction('italic') });
+            items.push({ label: formatShortcutText('下划线 (⌘U)'), onClick: () => selectionToolbar._executeAction('underline') });
+            items.push({ label: formatShortcutText('中划线 (⌘⇧X)'), onClick: () => selectionToolbar._executeAction('strike') });
             items.push({ label: '清除格式', onClick: () => selectionToolbar._executeAction('clear') });
         }
         items.push({ sep: true });
@@ -302,7 +360,7 @@
                 </span>
                 <span class="doc-tab-action">
                     ${tab.dirty ? '<span class="doc-tab-dirty" title="有未保存的更改"></span>' : ''}
-                    <button type="button" class="doc-tab-close" title="关闭标签页 (⌘W)" aria-label="关闭标签页">×</button>
+                    <button type="button" class="doc-tab-close" title="${formatShortcutText('关闭标签页 (⌘W)')}" aria-label="关闭标签页">×</button>
                 </span>
             `;
 
@@ -410,7 +468,7 @@
                     showToast('已复制文件路径');
                 }
             });
-            items.push({ label: '在访达中显示', onClick: () => sendToNative('revealInFinder', { path: tab.path }) });
+            items.push({ label: localizePlatformUI('在访达中显示'), onClick: () => sendToNative('revealInFinder', { path: tab.path }) });
         }
         showContextMenu(x, y, items);
     }
@@ -642,7 +700,7 @@
         el.recentSection.classList.remove('hidden');
         el.recentList.innerHTML = '';
         recents.slice(0, 8).forEach(path => {
-            const name = path.split('/').pop();
+            const name = pathBasename(path);
             const row = document.createElement('div');
             row.className = 'tree-row' + (state.filePath === path ? ' is-active' : '');
             row.title = path;
@@ -696,9 +754,9 @@
             items.push({ label: '重命名...', onClick: () => sendToNative('renameItem', { path: node.path }) });
             items.push({ sep: true });
         }
-        items.push({ label: '在访达中显示', onClick: () => sendToNative('revealInFinder', { path: node.path }) });
+        items.push({ label: localizePlatformUI('在访达中显示'), onClick: () => sendToNative('revealInFinder', { path: node.path }) });
         items.push({ sep: true });
-        items.push({ label: '移到废纸篓', danger: true, onClick: () => sendToNative('trashItem', { path: node.path }) });
+        items.push({ label: localizePlatformUI('移到废纸篓'), danger: true, onClick: () => sendToNative('trashItem', { path: node.path }) });
         showContextMenu(x, y, items);
     }
 
@@ -898,7 +956,7 @@
         }
         for (const p of state.recentFiles || []) {
             if (!seen.has(p)) {
-                all.push({ name: p.split('/').pop(), path: p, sub: p });
+                all.push({ name: pathBasename(p), path: p, sub: p });
             }
         }
         if (!q) return all.slice(0, 30);
@@ -912,7 +970,7 @@
         state.quickOpenIndex = Math.min(state.quickOpenIndex, Math.max(0, items.length - 1));
         el.quickOpenList.innerHTML = '';
         if (items.length === 0) {
-            el.quickOpenList.innerHTML = '<div class="sidebar-empty">无匹配文件 — 按 ⌥⌘O 打开一个文件夹</div>';
+            el.quickOpenList.innerHTML = `<div class="sidebar-empty">${formatShortcutText('无匹配文件 — 按 ⌥⌘O 打开一个文件夹')}</div>`;
             return;
         }
         items.forEach((item, idx) => {
@@ -1063,10 +1121,11 @@
         });
     }
 
-    // Cmd + Wheel quick font zoom
+    // Cmd (macOS) / Ctrl (Windows) + Wheel quick font zoom
     let wheelZoomCooldown = 0;
     document.addEventListener('wheel', (e) => {
-        if (!e.metaKey || Math.abs(e.deltaY) < 4) return;
+        const zoomMod = IS_WIN ? e.ctrlKey : e.metaKey;
+        if (!zoomMod || Math.abs(e.deltaY) < 4) return;
         e.preventDefault();
         const now = Date.now();
         if (now - wheelZoomCooldown < 80) return;
@@ -1127,16 +1186,31 @@
     el.chipFocus.addEventListener('click', () => toggleFocusMode());
     el.chipTypewriter.addEventListener('click', () => toggleTypewriterMode());
 
-    // Native Window Drag on unified titlebar & sidebar top bar
-    document.addEventListener('mousedown', (e) => {
-        if (e.button === 0 && e.target.dataset && e.target.dataset.windowDrag === 'true') {
-            if (e.detail === 2) {
-                sendToNative('toggleWindowZoom');
-            } else {
-                sendToNative('startWindowDrag');
+    // Windows Titlebar Hamburger Menu Button
+    const btnWinMenu = document.getElementById('btn-win-menu');
+    if (btnWinMenu) {
+        btnWinMenu.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const rect = btnWinMenu.getBoundingClientRect();
+            sendToNative('popupAppMenu', {
+                x: Math.round(rect.left),
+                y: Math.round(rect.bottom + 2)
+            });
+        });
+    }
+
+    // Native Window Drag on unified titlebar & sidebar top bar (macOS; Windows uses CSS -webkit-app-region)
+    if (!IS_WIN) {
+        document.addEventListener('mousedown', (e) => {
+            if (e.button === 0 && e.target.dataset && e.target.dataset.windowDrag === 'true') {
+                if (e.detail === 2) {
+                    sendToNative('toggleWindowZoom');
+                } else {
+                    sendToNative('startWindowDrag');
+                }
             }
-        }
-    });
+        });
+    }
 
     // ==================== Unified App Settings Modal (⌘,) ====================
     const settingsOverlay = document.getElementById('settings-overlay');
@@ -1626,14 +1700,74 @@
     }
 
     // ==================== Keyboard Shortcuts ====================
+    const promptOverlay = document.getElementById('prompt-modal-overlay');
+    const promptTitleEl = document.getElementById('prompt-dialog-title');
+    const promptMessageEl = document.getElementById('prompt-dialog-message');
+    const promptInputEl = document.getElementById('prompt-dialog-input');
+    const btnPromptCancel = document.getElementById('btn-prompt-cancel');
+    const btnPromptConfirm = document.getElementById('btn-prompt-confirm');
+    let activePromptRequestId = null;
+
+    function openPromptDialog(opts) {
+        if (!promptOverlay || !opts) return;
+        activePromptRequestId = opts.requestId || null;
+        promptTitleEl.textContent = opts.title || '输入';
+        promptMessageEl.textContent = opts.message || '';
+        promptMessageEl.classList.toggle('hidden', !opts.message);
+        promptInputEl.value = opts.defaultValue || '';
+        promptOverlay.classList.remove('hidden');
+        promptInputEl.focus();
+        if (opts.selectStem && promptInputEl.value.includes('.')) {
+            const dot = promptInputEl.value.lastIndexOf('.');
+            promptInputEl.setSelectionRange(0, dot > 0 ? dot : promptInputEl.value.length);
+        } else {
+            promptInputEl.select();
+        }
+    }
+
+    function closePromptDialog(ok) {
+        if (!promptOverlay || promptOverlay.classList.contains('hidden')) return;
+        const reqId = activePromptRequestId;
+        const val = promptInputEl ? promptInputEl.value : '';
+        activePromptRequestId = null;
+        promptOverlay.classList.add('hidden');
+        if (reqId) {
+            sendToNative('promptInputResult', { requestId: reqId, ok: Boolean(ok), value: val });
+        }
+    }
+
+    if (btnPromptCancel) btnPromptCancel.addEventListener('click', () => closePromptDialog(false));
+    if (btnPromptConfirm) btnPromptConfirm.addEventListener('click', () => closePromptDialog(true));
+    if (promptOverlay) {
+        promptOverlay.addEventListener('click', (e) => {
+            if (e.target === promptOverlay) closePromptDialog(false);
+        });
+    }
+    if (promptInputEl) {
+        promptInputEl.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                closePromptDialog(true);
+            } else if (e.key === 'Escape') {
+                e.preventDefault();
+                closePromptDialog(false);
+            }
+        });
+    }
+
     document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && promptOverlay && !promptOverlay.classList.contains('hidden')) {
+            e.preventDefault();
+            closePromptDialog(false);
+            return;
+        }
         if (e.key === 'Escape' && !settingsOverlay.classList.contains('hidden')) {
             e.preventDefault();
             closeSettings(false);
             return;
         }
 
-        // Option+T -> Translate selected text; Option+A -> Ask AI about selected text
+        // Option+T / Alt+T -> Translate selected text; Option+A / Alt+A -> Ask AI about selected text
         if (e.altKey && !e.metaKey && !e.ctrlKey && e.code === 'KeyT') {
             e.preventDefault();
             if (selectionToolbar) selectionToolbar.triggerTranslateShortcut();
@@ -1645,8 +1779,11 @@
             return;
         }
 
-        // Ctrl+Cmd+T -> Toggle immersive bilingual mode
-        if (e.metaKey && e.ctrlKey && e.key.toLowerCase() === 't') {
+        // Ctrl+Cmd+T (macOS) or Ctrl+Alt+T (Windows) -> Toggle immersive bilingual mode
+        const isBilingualShortcut = IS_WIN
+            ? (e.ctrlKey && e.altKey && !e.metaKey && (e.key.toLowerCase() === 't' || e.code === 'KeyT'))
+            : (e.metaKey && e.ctrlKey && e.key.toLowerCase() === 't');
+        if (isBilingualShortcut) {
             e.preventDefault();
             toggleBilingualMode();
             return;
@@ -1656,35 +1793,51 @@
         if (e.key === 'F9') { e.preventDefault(); toggleTypewriterMode(); return; }
 
         // Browser-standard Ctrl+Tab / Ctrl+Shift+Tab tab switching
-        if (e.ctrlKey && e.key === 'Tab') {
+        if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab') {
             e.preventDefault();
             sendToNative(e.shiftKey ? 'prevTab' : 'nextTab');
             return;
         }
 
-        if (!e.metaKey) return;
+        const primaryMod = IS_WIN ? (e.ctrlKey && !e.metaKey) : (e.metaKey && !e.ctrlKey);
+        if (!primaryMod) return;
         const k = e.key.toLowerCase();
 
-        if (k === ',') { e.preventDefault(); openSettings('general'); }
-        else if (k === '/') { e.preventDefault(); toggleSourceMode(); }
+        if (k === ',' && !e.altKey && !e.shiftKey) { e.preventDefault(); openSettings('general'); }
+        else if (k === '/' && !e.altKey) { e.preventDefault(); toggleSourceMode(); }
         else if (k === 't' && !e.shiftKey && !e.altKey) { e.preventDefault(); sendToNative('newTab'); }
-        else if (k === '[' && e.shiftKey) { e.preventDefault(); sendToNative('prevTab'); }
-        else if (k === ']' && e.shiftKey) { e.preventDefault(); sendToNative('nextTab'); }
-        else if (k === 'l' && e.shiftKey) { e.preventDefault(); setSidebarOpen(!state.sidebarOpen); }
-        else if (k === 'r' && e.shiftKey) { e.preventDefault(); toggleReadOnly(); }
-        else if (k === 'o' && e.shiftKey) { e.preventDefault(); openQuickOpen(); }
+        else if (k === '[' && e.shiftKey && !e.altKey) { e.preventDefault(); sendToNative('prevTab'); }
+        else if (k === ']' && e.shiftKey && !e.altKey) { e.preventDefault(); sendToNative('nextTab'); }
+        else if (k === 'l' && e.shiftKey && !e.altKey) { e.preventDefault(); setSidebarOpen(!state.sidebarOpen); }
+        else if (k === 'r' && e.shiftKey && !e.altKey) { e.preventDefault(); toggleReadOnly(); }
+        else if (k === 'o' && e.shiftKey && !e.altKey) { e.preventDefault(); openQuickOpen(); }
         else if (k === 'f' && e.altKey) { e.preventDefault(); openFindBar(true); }
-        else if (k === 'f' && !e.shiftKey) { e.preventDefault(); openFindBar(false); }
+        else if (IS_WIN && k === 'h' && !e.shiftKey && !e.altKey) { e.preventDefault(); openFindBar(true); }
+        else if (k === 'f' && !e.shiftKey && !e.altKey) { e.preventDefault(); openFindBar(false); }
         else if (k === 'b' && !e.altKey) { e.preventDefault(); editor.formatInline('bold'); }
-        else if (k === 'i' && !e.ctrlKey && !e.altKey) { e.preventDefault(); editor.formatInline('italic'); }
+        else if (k === 'i' && !e.altKey) { e.preventDefault(); editor.formatInline('italic'); }
         else if (k === 'u' && !e.shiftKey && !e.altKey) { e.preventDefault(); editor.formatInline('underline'); }
-        else if (k === 'k') { e.preventDefault(); editor.formatInline('link'); }
-        else if (k === '`' || (k === 'e' && e.shiftKey)) { e.preventDefault(); editor.formatInline('code'); }
-        else if (k === 'x' && e.shiftKey) { e.preventDefault(); editor.formatInline('strike'); }
-        else if (k === 'h' && e.shiftKey) { e.preventDefault(); editor.formatInline('highlight'); }
-        else if (k === 'z' && e.shiftKey) { e.preventDefault(); editor.redo(); }
-        else if (k === 'z' && !e.shiftKey) {
-            if (!document.activeElement || document.activeElement.tagName !== 'TEXTAREA') {
+        else if (k === 'k' && !e.altKey) { e.preventDefault(); editor.formatInline('link'); }
+        else if ((k === '`' || (k === 'e' && e.shiftKey)) && !e.altKey) { e.preventDefault(); editor.formatInline('code'); }
+        else if (k === 'x' && e.shiftKey && !e.altKey) { e.preventDefault(); editor.formatInline('strike'); }
+        else if (k === 'h' && e.shiftKey && !e.altKey) { e.preventDefault(); editor.formatInline('highlight'); }
+        else if (IS_WIN && k === 'y' && !e.shiftKey && !e.altKey) {
+            const tag = document.activeElement && document.activeElement.tagName;
+            if (tag !== 'TEXTAREA' && tag !== 'INPUT') {
+                e.preventDefault();
+                editor.redo();
+            }
+        }
+        else if (k === 'z' && e.shiftKey && !e.altKey) {
+            const tag = document.activeElement && document.activeElement.tagName;
+            if (tag !== 'TEXTAREA' && tag !== 'INPUT') {
+                e.preventDefault();
+                editor.redo();
+            }
+        }
+        else if (k === 'z' && !e.shiftKey && !e.altKey) {
+            const tag = document.activeElement && document.activeElement.tagName;
+            if (tag !== 'TEXTAREA' && tag !== 'INPUT') {
                 e.preventDefault();
                 editor.undo();
             }
@@ -1725,6 +1878,14 @@
         e.preventDefault();
         dragDepth = 0;
         el.dropOverlay.classList.add('hidden');
+        if (IS_WIN && global.juiceBridge && e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+            const paths = Array.from(e.dataTransfer.files)
+                .map(f => (typeof global.juiceBridge.getPathForFile === 'function' ? global.juiceBridge.getPathForFile(f) : f.path))
+                .filter(Boolean);
+            if (paths.length > 0) {
+                sendToNative('openDroppedPaths', { paths });
+            }
+        }
     });
 
     // ==================== Public API Called from Native Swift ====================
@@ -1958,6 +2119,10 @@
             }
         },
 
+        promptInput(opts) {
+            openPromptDialog(opts);
+        },
+
         exportStandaloneHTML() {
             const md = editor.getMarkdown();
             const res = global.CarbonMarkdown.renderDocument(md, { resolveAssetUrl: u => u });
@@ -2014,6 +2179,15 @@ hr { border: none; border-top: 1.5px solid var(--border-color); margin: 1.8em 0;
         }
     };
 
-    // Signal native Swift host that WebView DOM is ready
+    // Register Electron IPC native-call listener before signaling ready
+    if (global.juiceBridge && typeof global.juiceBridge.onNativeCall === 'function') {
+        global.juiceBridge.onNativeCall((fnName, args) => {
+            if (global.JuiceApp && typeof global.JuiceApp[fnName] === 'function') {
+                global.JuiceApp[fnName](...(Array.isArray(args) ? args : []));
+            }
+        });
+    }
+
+    // Signal native host that WebView DOM is ready
     sendToNative('ready');
 })(window);

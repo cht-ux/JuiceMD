@@ -14,6 +14,7 @@
             this.onOutlineChange = options.onOutlineChange || (() => {});
             this.onOpenLink = options.onOpenLink || (() => {});
             this.onToast = options.onToast || (() => {});
+            this.onCopyText = options.onCopyText || null;
             this.onBlockRendered = options.onBlockRendered || (() => {});
             this.onDocumentRendered = options.onDocumentRendered || (() => {});
             this.resolveAssetUrl = options.resolveAssetUrl || (u => u);
@@ -235,9 +236,12 @@
         }
 
         _copyText(text) {
+            if (typeof this.onCopyText === 'function') {
+                this.onCopyText(text);
+            }
             if (navigator.clipboard && navigator.clipboard.writeText) {
                 navigator.clipboard.writeText(text).catch(() => {});
-            } else {
+            } else if (typeof this.onCopyText !== 'function') {
                 const ta = document.createElement('textarea');
                 ta.value = text;
                 document.body.appendChild(ta);
@@ -1042,7 +1046,10 @@
         // ==================== Formatting & Insert Commands ====================
         formatInline(kind) {
             if (this.readOnly) {
-                this.onToast('当前处于只读阅读模式 (按 ⌘⇧R 解锁)');
+                const msg = (global.JuicePlatform && global.JuicePlatform.formatShortcutText)
+                    ? global.JuicePlatform.formatShortcutText('当前处于只读阅读模式 (按 ⌘⇧R 解锁)')
+                    : '当前处于只读阅读模式 (按 ⌘⇧R 解锁)';
+                this.onToast(msg);
                 return;
             }
             const wrappers = {
@@ -1093,7 +1100,10 @@
 
         setBlockType(kind) {
             if (this.readOnly) {
-                this.onToast('当前处于只读阅读模式 (按 ⌘⇧R 解锁)');
+                const msg = (global.JuicePlatform && global.JuicePlatform.formatShortcutText)
+                    ? global.JuicePlatform.formatShortcutText('当前处于只读阅读模式 (按 ⌘⇧R 解锁)')
+                    : '当前处于只读阅读模式 (按 ⌘⇧R 解锁)';
+                this.onToast(msg);
                 return;
             }
             if (this.sourceMode) {

@@ -1,7 +1,7 @@
-.PHONY: build app app-universal dmg run test clean
+.PHONY: build app app-universal dmg run test win-lint win-test win-icon clean
 
 ARCH := arm64
-VERSION := 1.0.0
+VERSION := 1.1.0
 APP_PATH := dist/JuiceMD.app
 CACHE_BASE := /tmp/juicemd-build-cache
 SPM_ENV := CLANG_MODULE_CACHE_PATH=$(CACHE_BASE)/modcache SWIFT_MODULECACHE_PATH=$(CACHE_BASE)/modcache TMPDIR=$(CACHE_BASE)/tmp
@@ -30,6 +30,15 @@ test:
 	mkdir -p $(CACHE_BASE)/modcache $(CACHE_BASE)/tmp $(CACHE_BASE)/spm
 	$(SPM_ENV) swift test $(SPM_FLAGS)
 
+win-lint:
+	node windows/scripts/check-syntax.js
+
+win-test:
+	node --test windows/test/core.test.js
+
+win-icon:
+	node windows/scripts/generate-win-icon.js windows/build/icon.ico
+
 clean:
 	swift package clean
-	rm -rf dist .build
+	rm -rf dist .build windows/dist windows/build

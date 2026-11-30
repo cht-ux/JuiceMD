@@ -22,8 +22,15 @@ dist/
 *.app/
 *.dmg
 *.icns
+*.exe
+*.blockmap
 *.zip
 *.sha256
+
+# Node / Electron (Windows)
+node_modules/
+windows/dist/
+windows/build/
 
 # Local Configs, Secrets & Caches
 .env

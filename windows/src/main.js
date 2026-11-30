@@ -1,0 +1,1382 @@
+'use strict';
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const {
+    app,
+    BrowserWindow,
+    Menu,
+    clipboard,
+    dialog,
+    ipcMain,
+    protocol,
+    safeStorage,
+    shell
+} = require('electron');
+
+const {
+    DocumentModel,
+    TabManager,
+    WorkspaceModel,
+    normalizePathForCompare
+} = require('./core');
+const { Preferences } = require('./preferences');
+const { SecretStore } = require('./secret-store');
+const { TranslationService } = require('./translation-service');
+const { buildApplicationMenu } = require('./menu-builder');
+
+const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'tiff', 'avif', 'heic']);
+
+const MIME_TYPES = {
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.svg': 'image/svg+xml',
+    '.bmp': 'image/bmp',
+    '.ico': 'image/x-icon',
+    '.tiff': 'image/tiff',
+    '.tif': 'image/tiff',
+    '.avif': 'image/avif',
+    '.heic': 'image/heic',
+    '.pdf': 'application/pdf',
+    '.html': 'text/html; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.js': 'application/javascript; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.txt': 'text/plain; charset=utf-8',
+    '.md': 'text/markdown; charset=utf-8'
+};
+
+protocol.registerSchemesAsPrivileged([
+    {
+        scheme: 'juicemd-local',
+        privileges: {
+            standard: true,
+            secure: true,
+            supportFetchAPI: true,
+            corsEnabled: true,
+            bypassCSP: true
+        }
+    }
+]);
+
+const ResourceLocator = {
+    webResourcesDirectory() {
+        const candidates = [
+            path.join(process.resourcesPath || '', 'WebResources'),
+            path.join(__dirname, '..', '..', 'Sources', 'JuiceMD', 'Resources')
+        ];
+        for (const dir of candidates) {
+            if (dir && fs.existsSync(path.join(dir, 'editor.html'))) {
+                return dir;
+            }
+        }
+        return null;
+    },
+
+    sampleWelcomeFile() {
+        const candidates = [
+            path.join(process.resourcesPath || '', 'Samples', 'Welcome-to-JuiceMD.md'),
+            path.join(__dirname, '..', '..', 'Samples', 'Welcome-to-JuiceMD.md')
+        ];
+        for (const file of candidates) {
+            if (file && fs.existsSync(file)) return file;
+        }
+        return null;
+    },
+
+    iconPath() {
+        const candidates = [
+            path.join(__dirname, '..', 'build', 'icon.ico'),
+            path.join(process.resourcesPath || '', 'icon.ico')
+        ];
+        for (const file of candidates) {
+            if (file && fs.existsSync(file)) return file;
+        }
+        return undefined;
+    }
+};
+
+function themeWindowStyle(theme) {
+    switch (theme) {
+        case 'carbon':
+            return { bg: '#14161a', overlayBg: '#0f1114', symbol: '#e2e8f0' };
+        case 'night':
+            return { bg: '#363b40', overlayBg: '#2e3236', symbol: '#e2e8f0' };
+        case 'newsprint':
+            return { bg: '#f3f2ee', overlayBg: '#eae8e1', symbol: '#2c313a' };
+        case 'pixyll':
+            return { bg: '#ffffff', overlayBg: '#f9f9fa', symbol: '#2c313a' };
+        case 'gothic':
+            return { bg: '#fcfcfc', overlayBg: '#f3f4f6', symbol: '#2c313a' };
+        default:
+            return { bg: '#ffffff', overlayBg: '#f6f7f8', symbol: '#2c313a' };
+    }
+}
+
+function makeRelativePath(targetPath, baseDir) {
+    if (!baseDir) return targetPath;
+    const rel = path.relative(baseDir, targetPath);
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) {
+        return rel.split(path.sep).join('/');
+    }
+    return targetPath;
+}
+
+function extractCliPaths(argv, cwd = process.cwd()) {
+    const startIdx = app.isPackaged ? 1 : 2;
+    const out = [];
+    for (let i = startIdx; i < argv.length; i++) {
+        const arg = argv[i];
+        if (!arg || arg.startsWith('-')) continue;
+        const resolved = path.isAbsolute(arg) ? arg : path.resolve(cwd || process.cwd(), arg);
+        if (fs.existsSync(resolved)) {
+            out.push(resolved);
+        }
+    }
+    return out;
+}
+
+let preferences;
+let secretStore;
+let translationService;
+const controllers = new Set();
+const controllersByWebContentsId = new Map();
+let lastFocusedController = null;
+let currentAppMenu = null;
+
+function getActiveController() {
+    const focused = BrowserWindow.getFocusedWindow();
+    if (focused) {
+        const match = controllersByWebContentsId.get(focused.webContents.id);
+        if (match && !match.win.isDestroyed()) return match;
+    }
+    if (lastFocusedController && !lastFocusedController.win.isDestroyed()) {
+        return lastFocusedController;
+    }
+    for (const c of controllers) {
+        if (!c.win.isDestroyed()) return c;
+    }
+    return null;
+}
+
+function rebuildAppMenu() {
+    const handlers = {
+        newTab: () => (getActiveController() || createWindow()).newUntitledTab(),
+        newWindow: () => createWindow(),
+        openFile: () => (getActiveController() || createWindow()).openFileDialog(),
+        openFolder: () => (getActiveController() || createWindow()).openFolderDialog(),
+        quickOpen: () => getActiveController()?.execEditorCommand('quickOpen'),
+        save: () => getActiveController()?.saveDocument(false),
+        saveAs: () => getActiveController()?.saveDocument(true),
+        exportPDF: () => getActiveController()?.exportPDF(),
+        exportHTML: () => getActiveController()?.exportHTML(),
+        print: () => getActiveController()?.printDocument(),
+        closeTab: () => getActiveController()?.closeCurrentTabOrWindow(),
+        closeWindow: () => getActiveController()?.win.close(),
+        openSettings: () => (getActiveController() || createWindow()).execEditorCommand('openSettings'),
+        quit: () => app.quit(),
+        exec: (cmd, arg) => getActiveController()?.execEditorCommand(cmd, arg),
+        selectPageWidth: (width) => {
+            preferences.pageWidth = width;
+            for (const c of controllers) {
+                c.execEditorCommand('setPageWidth', width);
+            }
+        },
+        selectTheme: (theme) => {
+            preferences.theme = theme;
+            rebuildAppMenu();
+            for (const c of controllers) {
+                c.applyWindowAppearance(theme);
+                c.execEditorCommand('setTheme', theme);
+            }
+        },
+        toggleFullscreen: () => {
+            const c = getActiveController();
+            if (c) c.win.setFullScreen(!c.win.isFullScreen());
+        },
+        toggleDevTools: () => {
+            const c = getActiveController();
+            if (c) c.win.webContents.toggleDevTools();
+        },
+        prevTab: () => getActiveController()?.selectPreviousTab(),
+        nextTab: () => getActiveController()?.selectNextTab(),
+        toggleMaximize: () => {
+            const c = getActiveController();
+            if (!c) return;
+            if (c.win.isMaximized()) c.win.unmaximize();
+            else c.win.maximize();
+        },
+        openSampleGuide: () => (getActiveController() || createWindow()).openSampleGuide(),
+        showAbout: () => showAboutDialog()
+    };
+
+    currentAppMenu = buildApplicationMenu(handlers, preferences.theme);
+    Menu.setApplicationMenu(currentAppMenu);
+}
+
+function showAboutDialog() {
+    const parent = getActiveController()?.win;
+    const archLabel = process.arch === 'arm64' ? 'Windows ARM64 原生版' : 'Windows x64 原生版';
+    const version = app.getVersion() || '1.1.0';
+    dialog.showMessageBox(parent || undefined, {
+        type: 'info',
+        title: '关于 JuiceMD',
+        message: 'JuiceMD',
+        detail: `版本 ${version} (${archLabel})\n\n受 Typora 启发的极简跨平台 Markdown 阅读与写作应用。\n支持实时无缝渲染、浏览器式多标签页、划词与双语对照翻译、AI 划词问答、多主题切换、大纲导航、数学公式、流程图及 PDF/HTML 导出。`,
+        buttons: ['好']
+    });
+}
+
+class WindowController {
+    constructor({ initialFilePath = null, initialFolderPath = null } = {}) {
+        this.tabManager = new TabManager();
+        this.workspace = new WorkspaceModel();
+        this.isWebReady = false;
+        this.pendingLoads = [];
+        this.pendingPrompts = new Map();
+        this.isForceClosing = false;
+        this.isCloseConfirmInFlight = false;
+
+        const style = themeWindowStyle(preferences.theme);
+        const isWin = process.platform === 'win32';
+        this.win = new BrowserWindow({
+            width: 1200,
+            height: 790,
+            minWidth: 680,
+            minHeight: 460,
+            title: 'JuiceMD',
+            icon: ResourceLocator.iconPath(),
+            backgroundColor: style.bg,
+            ...(isWin ? {
+                titleBarStyle: 'hidden',
+                titleBarOverlay: {
+                    color: style.overlayBg,
+                    symbolColor: style.symbol,
+                    height: 38
+                }
+            } : {}),
+            webPreferences: {
+                preload: path.join(__dirname, 'preload.js'),
+                contextIsolation: true,
+                nodeIntegration: false,
+                sandbox: true,
+                spellcheck: false
+            }
+        });
+
+        controllers.add(this);
+        controllersByWebContentsId.set(this.win.webContents.id, this);
+        lastFocusedController = this;
+
+        if (initialFolderPath) {
+            this.workspace.setRoot(initialFolderPath);
+            preferences.lastFolderPath = initialFolderPath;
+        } else if (initialFilePath) {
+            this.workspace.setRoot(path.dirname(initialFilePath));
+        } else if (preferences.lastFolderPath) {
+            this.workspace.setRoot(preferences.lastFolderPath);
+        }
+
+        this._bindWindowEvents();
+
+        const resDir = ResourceLocator.webResourcesDirectory();
+        if (resDir) {
+            this.win.loadFile(path.join(resDir, 'editor.html'));
+        } else {
+            this.win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(
+                '<html><body style="font-family:Segoe UI,sans-serif;padding:40px;"><h2>JuiceMD 资源加载失败</h2><p>未找到 WebResources/editor.html</p></body></html>'
+            ));
+        }
+
+        if (initialFilePath) {
+            this.openFile(initialFilePath);
+        } else {
+            this.loadWelcomeOrEmpty();
+        }
+    }
+
+    get activeTab() {
+        if (this.tabManager.activeTab) return this.tabManager.activeTab;
+        return this.tabManager.newUntitledTab();
+    }
+
+    _bindWindowEvents() {
+        this.win.on('focus', () => {
+            lastFocusedController = this;
+        });
+
+        this.win.webContents.setWindowOpenHandler(({ url }) => {
+            if (/^(https?:|mailto:)/i.test(url)) {
+                shell.openExternal(url);
+            }
+            return { action: 'deny' };
+        });
+
+        this.win.webContents.on('will-navigate', (e, url) => {
+            try {
+                const parsed = new URL(url);
+                if (parsed.protocol === 'file:' && parsed.pathname.endsWith('/editor.html')) {
+                    if (parsed.hash && parsed.hash.length > 1) {
+                        e.preventDefault();
+                        this.callRenderer('scrollToAnchor', decodeURIComponent(parsed.hash.slice(1)));
+                    }
+                    return;
+                }
+            } catch {}
+            e.preventDefault();
+            if (/^(https?:|mailto:)/i.test(url)) {
+                shell.openExternal(url);
+            }
+        });
+
+        this.win.on('close', (e) => {
+            if (this.isForceClosing) return;
+            if (this.tabManager.dirtyTabs.length === 0) return;
+            e.preventDefault();
+            if (this.isCloseConfirmInFlight) return;
+            this.isCloseConfirmInFlight = true;
+            this.confirmCloseAllDirtyTabs().then((proceed) => {
+                this.isCloseConfirmInFlight = false;
+                if (proceed && !this.win.isDestroyed()) {
+                    this.isForceClosing = true;
+                    this.win.close();
+                }
+            });
+        });
+
+        this.win.on('closed', () => {
+            for (const tab of this.tabManager.tabs) {
+                tab.doc.stopWatching();
+            }
+            for (const resolver of this.pendingPrompts.values()) {
+                resolver({ ok: false, value: '' });
+            }
+            this.pendingPrompts.clear();
+            controllersByWebContentsId.delete(this.win.webContents.id);
+            controllers.delete(this);
+            if (lastFocusedController === this) {
+                lastFocusedController = controllers.values().next().value || null;
+            }
+        });
+    }
+
+    applyWindowAppearance(theme) {
+        if (this.win.isDestroyed()) return;
+        const style = themeWindowStyle(theme);
+        this.win.setBackgroundColor(style.bg);
+        if (process.platform === 'win32' && typeof this.win.setTitleBarOverlay === 'function') {
+            try {
+                this.win.setTitleBarOverlay({
+                    color: style.overlayBg,
+                    symbolColor: style.symbol,
+                    height: 38
+                });
+            } catch {}
+        }
+    }
+
+    callRenderer(fnName, ...args) {
+        if (!this.isWebReady || this.win.isDestroyed()) return;
+        this.win.webContents.send('native-call', fnName, args);
+    }
+
+    execEditorCommand(cmd, arg = null) {
+        this.callRenderer('execCommand', cmd, arg);
+    }
+
+    async snapshotActiveTab() {
+        const current = this.tabManager.activeTab;
+        if (!this.isWebReady || !current || this.win.isDestroyed()) return;
+        try {
+            const dict = await this.win.webContents.executeJavaScript(
+                'window.JuiceApp ? window.JuiceApp.getTabSnapshot() : null'
+            );
+            if (dict && typeof dict === 'object') {
+                if (typeof dict.content === 'string') current.doc.content = dict.content;
+                if (typeof dict.scrollTop === 'number') current.scrollTop = dict.scrollTop;
+            }
+        } catch {}
+    }
+
+    _updateWindowTitle() {
+        if (this.win.isDestroyed()) return;
+        const tab = this.tabManager.activeTab;
+        const title = tab ? tab.doc.title : 'JuiceMD';
+        const dirtyMark = this.tabManager.hasDirtyTabs ? '• ' : '';
+        this.win.setTitle(`${dirtyMark}${title} - JuiceMD`);
+    }
+
+    pushTabsToWeb() {
+        const descs = this.tabManager.descriptors();
+        this._updateWindowTitle();
+        this.callRenderer('setTabs', descs);
+    }
+
+    pushActiveDocumentToWeb({ anchor = null, restoreScroll = false } = {}) {
+        translationService.cancelAllBilingualTranslations();
+        const tab = this.activeTab;
+        const payload = {
+            tabId: tab.id,
+            path: tab.doc.filePath || null,
+            baseDir: tab.doc.baseDirectoryPath,
+            title: tab.doc.title,
+            content: tab.doc.content,
+            dirty: tab.doc.isDirty,
+            scrollTop: restoreScroll ? tab.scrollTop : 0
+        };
+        if (anchor) payload.anchor = anchor;
+        this._updateWindowTitle();
+        this.callRenderer('loadDocument', payload);
+        this.pushTabsToWeb();
+    }
+
+    pushWorkspaceToWeb() {
+        const tree = this.workspace.scanTree();
+        const payload = {
+            root: this.workspace.rootPath || null,
+            name: this.workspace.rootPath ? path.basename(this.workspace.rootPath) : null,
+            recentFiles: preferences.recentFiles,
+            tree
+        };
+        this.callRenderer('setWorkspace', payload);
+    }
+
+    pushSettingsToWeb() {
+        this.callRenderer('receiveSettings', preferences.toDictionary(secretStore, translationService));
+    }
+
+    // ==================== IPC Action Router ====================
+    handleAction(action, payload = {}) {
+        switch (action) {
+            case 'ready': {
+                this.isWebReady = true;
+                this.callRenderer('applyPreferences', preferences.toDictionary(secretStore, translationService));
+                this.pushWorkspaceToWeb();
+                if (this.pendingLoads.length > 0) {
+                    const queued = this.pendingLoads.splice(0);
+                    for (const fn of queued) fn();
+                } else {
+                    this.pushActiveDocumentToWeb();
+                }
+                break;
+            }
+            case 'contentChanged': {
+                const current = this.tabManager.activeTab;
+                if (typeof payload.content === 'string' && current) {
+                    const wasDirty = current.doc.isDirty;
+                    current.doc.content = payload.content;
+                    current.doc.isDirty = true;
+                    current.isWelcomePlaceholder = false;
+                    if (!wasDirty) this.pushTabsToWeb();
+                    else this._updateWindowTitle();
+                }
+                break;
+            }
+            case 'selectTab':
+                if (payload.id) this.selectTab(payload.id);
+                break;
+            case 'newTab':
+                this.newUntitledTab();
+                break;
+            case 'closeTab':
+                if (payload.id) this.closeTab(payload.id, false);
+                break;
+            case 'closeOtherTabs':
+                if (payload.id) this.closeMultipleTabs(this.tabManager.otherTabIDs(payload.id));
+                break;
+            case 'closeTabsToRight':
+                if (payload.id) this.closeMultipleTabs(this.tabManager.rightTabIDs(payload.id));
+                break;
+            case 'reorderTab':
+                if (payload.id && typeof payload.toIndex === 'number') {
+                    this.tabManager.reorderTab(payload.id, payload.toIndex);
+                    this.pushTabsToWeb();
+                }
+                break;
+            case 'nextTab':
+                this.selectNextTab();
+                break;
+            case 'prevTab':
+                this.selectPreviousTab();
+                break;
+            case 'themeChanged':
+                if (payload.theme) {
+                    preferences.theme = payload.theme;
+                    this.applyWindowAppearance(payload.theme);
+                    rebuildAppMenu();
+                }
+                break;
+            case 'zoomChanged':
+                if (typeof payload.zoom === 'number') preferences.zoom = payload.zoom;
+                break;
+            case 'pageWidthChanged':
+                if (payload.width) preferences.pageWidth = String(payload.width);
+                break;
+            case 'sidebarChanged':
+                if (typeof payload.open === 'boolean') preferences.sidebarOpen = payload.open;
+                break;
+            case 'sidebarWidthChanged':
+                if (typeof payload.width === 'number') preferences.sidebarWidth = payload.width;
+                break;
+            case 'popupAppMenu':
+                if (currentAppMenu) {
+                    const x = typeof payload.x === 'number' ? Math.round(payload.x) : 8;
+                    const y = typeof payload.y === 'number' ? Math.round(payload.y) : 36;
+                    currentAppMenu.popup({ window: this.win, x, y });
+                }
+                break;
+            case 'promptInputResult': {
+                const resolver = this.pendingPrompts.get(payload.requestId);
+                if (resolver) {
+                    this.pendingPrompts.delete(payload.requestId);
+                    resolver({ ok: Boolean(payload.ok), value: String(payload.value || '') });
+                }
+                break;
+            }
+            case 'openFile':
+                if (payload.path) this.openFile(payload.path);
+                break;
+            case 'openFolderDialog':
+                this.openFolderDialog();
+                break;
+            case 'refreshWorkspace':
+                this.pushWorkspaceToWeb();
+                break;
+            case 'createFileInDir':
+                this.promptCreateFile(payload.dir || this.workspace.rootPath);
+                break;
+            case 'createFolderInDir':
+                if (payload.dir) this.promptCreateFolder(payload.dir);
+                break;
+            case 'renameItem':
+                if (payload.path) this.promptRenameItem(payload.path);
+                break;
+            case 'revealInFinder':
+                if (payload.path && fs.existsSync(payload.path)) {
+                    shell.showItemInFolder(path.resolve(payload.path));
+                }
+                break;
+            case 'trashItem':
+                if (payload.path) this.trashItem(payload.path);
+                break;
+            case 'openDroppedPaths':
+                if (Array.isArray(payload.paths)) {
+                    this.handleDroppedPaths(payload.paths);
+                }
+                break;
+            case 'openLink':
+                if (payload.href) {
+                    this.handleOpenLink(payload.href, payload.baseDir ?? this.activeTab.doc.baseDirectoryPath);
+                }
+                break;
+            case 'copyText':
+                if (typeof payload.text === 'string') {
+                    clipboard.writeText(payload.text);
+                }
+                break;
+            case 'requestPaste':
+                this.callRenderer('receivePaste', clipboard.readText() || '');
+                break;
+            case 'getSettings':
+                this.pushSettingsToWeb();
+                break;
+            case 'saveSettings':
+                this.handleSaveSettings(payload);
+                break;
+            case 'testTranslationConnection':
+                this.handleTestTranslation(payload);
+                break;
+            case 'testAskConnection':
+                this.handleTestAsk(payload);
+                break;
+            case 'fetchModels':
+                this.handleFetchModels(payload);
+                break;
+            case 'clearTranslationCache':
+                translationService.cache.clear();
+                this.pushSettingsToWeb();
+                this.execEditorCommand('showToast', '已清空本地译文缓存');
+                break;
+            case 'translateSelection':
+                this.handleTranslateSelection(payload);
+                break;
+            case 'cancelSelectionTranslation':
+                translationService.cancelSelectionTranslation();
+                break;
+            case 'askSelection':
+                this.handleAskSelection(payload);
+                break;
+            case 'cancelAskSelection':
+                translationService.cancelAskSelection();
+                break;
+            case 'translateBilingualBatch':
+                this.handleTranslateBilingualBatch(payload);
+                break;
+            case 'cancelBilingualTranslations':
+                translationService.cancelAllBilingualTranslations();
+                break;
+        }
+    }
+
+    // ==================== Multi-Tab Operations ====================
+    async newUntitledTab() {
+        await this.snapshotActiveTab();
+        this.tabManager.newUntitledTab('', false);
+        this.pushActiveDocumentToWeb();
+    }
+
+    async selectTab(id) {
+        if (id === this.tabManager.activeTabID) return;
+        await this.snapshotActiveTab();
+        if (this.tabManager.selectTab(id)) {
+            this.pushActiveDocumentToWeb({ restoreScroll: true });
+        }
+    }
+
+    async selectNextTab() {
+        if (this.tabManager.tabs.length <= 1) return;
+        await this.snapshotActiveTab();
+        this.tabManager.selectRelative(1);
+        this.pushActiveDocumentToWeb({ restoreScroll: true });
+    }
+
+    async selectPreviousTab() {
+        if (this.tabManager.tabs.length <= 1) return;
+        await this.snapshotActiveTab();
+        this.tabManager.selectRelative(-1);
+        this.pushActiveDocumentToWeb({ restoreScroll: true });
+    }
+
+    closeCurrentTabOrWindow() {
+        const currentID = this.tabManager.activeTabID;
+        if (!currentID) {
+            this.win.close();
+            return;
+        }
+        this.closeTab(currentID, true);
+    }
+
+    async closeTab(id, closeWindowIfLast) {
+        const target = this.tabManager.tabWithID(id);
+        if (!target) return;
+        if (target.doc.isDirty) {
+            const proceed = await this.confirmSaveOrDiscard(target);
+            if (!proceed) return;
+        }
+        const next = this.tabManager.closeTab(id);
+        if (!next) {
+            if (closeWindowIfLast) {
+                this.isForceClosing = true;
+                this.win.close();
+            } else {
+                this.tabManager.newUntitledTab('', true);
+                this.pushActiveDocumentToWeb();
+            }
+        } else {
+            this.pushActiveDocumentToWeb({ restoreScroll: true });
+        }
+    }
+
+    async closeMultipleTabs(ids) {
+        if (!ids || ids.length === 0) return;
+        for (const id of ids) {
+            const tab = this.tabManager.tabWithID(id);
+            if (!tab) continue;
+            if (tab.doc.isDirty) {
+                const proceed = await this.confirmSaveOrDiscard(tab);
+                if (!proceed) {
+                    this.pushTabsToWeb();
+                    return;
+                }
+            }
+            this.tabManager.closeTab(id);
+        }
+        this.pushActiveDocumentToWeb({ restoreScroll: true });
+    }
+
+    // ==================== Document Lifecycle ====================
+    loadWelcomeOrEmpty() {
+        const run = () => {
+            let welcomeText = '# 欢迎使用 JuiceMD\n\n一款极简、原生体验的 Markdown 阅读与写作工具。\n';
+            const sample = ResourceLocator.sampleWelcomeFile();
+            if (sample) {
+                try {
+                    welcomeText = fs.readFileSync(sample, 'utf8');
+                } catch {}
+            }
+            this.tabManager.newUntitledTab(welcomeText, true);
+            this.pushActiveDocumentToWeb();
+        };
+        if (this.isWebReady) run();
+        else this.pendingLoads.push(run);
+    }
+
+    openSampleGuide() {
+        const sample = ResourceLocator.sampleWelcomeFile();
+        if (sample) this.openFile(sample);
+        else this.loadWelcomeOrEmpty();
+    }
+
+    openFile(filePath, anchor = null) {
+        const run = async () => {
+            await this.snapshotActiveTab();
+            const existing = this.tabManager.tabForFilePath(filePath);
+            if (existing) {
+                this.tabManager.selectTab(existing.id);
+                this.pushActiveDocumentToWeb({ anchor, restoreScroll: !anchor });
+                return;
+            }
+            try {
+                const loadedDoc = new DocumentModel();
+                loadedDoc.load(filePath);
+                const { tab } = this.tabManager.openFileTab(filePath, loadedDoc);
+                preferences.addRecentFile(loadedDoc.filePath);
+                if (!this.workspace.rootPath) {
+                    this.workspace.setRoot(path.dirname(loadedDoc.filePath));
+                }
+                const tabID = tab.id;
+                tab.doc.startWatching(() => {
+                    this._handleExternalFileChange(tabID);
+                });
+                this.pushActiveDocumentToWeb({ anchor, restoreScroll: false });
+                this.pushWorkspaceToWeb();
+            } catch (err) {
+                dialog.showErrorBox('无法打开文件', err.message || String(err));
+            }
+        };
+        if (this.isWebReady) run();
+        else this.pendingLoads.push(run);
+    }
+
+    _handleExternalFileChange(tabID) {
+        const tab = this.tabManager.tabWithID(tabID);
+        if (!tab || !tab.doc.filePath || !fs.existsSync(tab.doc.filePath)) return;
+        if (tab.doc.isDirty) {
+            if (tab.id === this.tabManager.activeTabID) {
+                this.execEditorCommand('showToast', '磁盘上的文件已被外部修改');
+            }
+            return;
+        }
+        try {
+            tab.doc.load(tab.doc.filePath);
+            if (tab.id === this.tabManager.activeTabID) {
+                this.pushActiveDocumentToWeb({ restoreScroll: true });
+                this.execEditorCommand('showToast', '已自动同步外部修改');
+            }
+        } catch {}
+    }
+
+    async openFileDialog() {
+        const res = await dialog.showOpenDialog(this.win, {
+            title: '打开 Markdown 文件',
+            properties: ['openFile', 'multiSelections'],
+            filters: [
+                { name: 'Markdown 文件', extensions: ['md', 'markdown', 'mdown', 'mkd', 'mkdn', 'mdx', 'txt'] },
+                { name: '所有文件', extensions: ['*'] }
+            ]
+        });
+        if (res.canceled) return;
+        for (const p of res.filePaths) {
+            this.openFile(p);
+        }
+    }
+
+    async openFolderDialog() {
+        const res = await dialog.showOpenDialog(this.win, {
+            title: '打开文件夹',
+            buttonLabel: '打开文件夹',
+            properties: ['openDirectory']
+        });
+        if (res.canceled || res.filePaths.length === 0) return;
+        const folder = res.filePaths[0];
+        this.workspace.setRoot(folder);
+        preferences.lastFolderPath = folder;
+        this.pushWorkspaceToWeb();
+        this.execEditorCommand('showFiles');
+    }
+
+    async saveDocument(forceSaveAs = false, targetTab = null) {
+        const tab = targetTab || this.activeTab;
+        const isActive = tab.id === this.tabManager.activeTabID;
+        let currentText = tab.doc.content;
+        if (isActive && this.isWebReady && !this.win.isDestroyed()) {
+            try {
+                const res = await this.win.webContents.executeJavaScript(
+                    'window.JuiceApp ? window.JuiceApp.getContent() : ""'
+                );
+                if (typeof res === 'string') currentText = res;
+            } catch {}
+        }
+        tab.doc.content = currentText;
+
+        if (!forceSaveAs && tab.doc.filePath) {
+            try {
+                const savedPath = tab.doc.save(currentText, tab.doc.filePath);
+                tab.isWelcomePlaceholder = false;
+                this._notifySaved(tab, savedPath);
+                return true;
+            } catch (err) {
+                dialog.showErrorBox('保存失败', err.message || String(err));
+                return false;
+            }
+        }
+
+        const defaultName = tab.doc.title.endsWith('.md') ? tab.doc.title : `${tab.doc.title}.md`;
+        const defaultPath = this.workspace.rootPath
+            ? path.join(this.workspace.rootPath, defaultName)
+            : defaultName;
+
+        const saveRes = await dialog.showSaveDialog(this.win, {
+            title: '保存 Markdown 文档',
+            defaultPath,
+            filters: [
+                { name: 'Markdown 文件', extensions: ['md', 'markdown'] },
+                { name: '所有文件', extensions: ['*'] }
+            ]
+        });
+        if (saveRes.canceled || !saveRes.filePath) return false;
+
+        try {
+            const dest = tab.doc.save(currentText, saveRes.filePath);
+            tab.isWelcomePlaceholder = false;
+            preferences.addRecentFile(dest);
+            const tabID = tab.id;
+            tab.doc.startWatching(() => {
+                this._handleExternalFileChange(tabID);
+            });
+            this._notifySaved(tab, dest);
+            this.pushWorkspaceToWeb();
+            return true;
+        } catch (err) {
+            dialog.showErrorBox('保存失败', err.message || String(err));
+            return false;
+        }
+    }
+
+    _notifySaved(tab, savedPath) {
+        if (tab.id === this.tabManager.activeTabID) {
+            this._updateWindowTitle();
+            this.callRenderer('markSaved', {
+                tabId: tab.id,
+                path: savedPath,
+                baseDir: path.dirname(savedPath),
+                title: path.basename(savedPath)
+            });
+        }
+        this.pushTabsToWeb();
+    }
+
+    // ==================== Export PDF, Export HTML & Print ====================
+    async exportPDF() {
+        const stem = path.basename(this.activeTab.doc.title, path.extname(this.activeTab.doc.title));
+        const res = await dialog.showSaveDialog(this.win, {
+            title: '导出为 PDF',
+            defaultPath: this.workspace.rootPath ? path.join(this.workspace.rootPath, `${stem}.pdf`) : `${stem}.pdf`,
+            filters: [{ name: 'PDF 文档', extensions: ['pdf'] }]
+        });
+        if (res.canceled || !res.filePath) return;
+        try {
+            const pdfBuffer = await this.win.webContents.printToPDF({
+                printBackground: true,
+                margins: { marginType: 'default' }
+            });
+            fs.writeFileSync(res.filePath, pdfBuffer);
+            this.execEditorCommand('showToast', '已导出 PDF');
+        } catch (err) {
+            dialog.showErrorBox('导出 PDF 失败', err.message || String(err));
+        }
+    }
+
+    async exportHTML() {
+        let html = '';
+        try {
+            html = await this.win.webContents.executeJavaScript(
+                'window.JuiceApp ? window.JuiceApp.exportStandaloneHTML() : ""'
+            );
+        } catch {}
+        if (!html) return;
+
+        const stem = path.basename(this.activeTab.doc.title, path.extname(this.activeTab.doc.title));
+        const res = await dialog.showSaveDialog(this.win, {
+            title: '导出为 HTML',
+            defaultPath: this.workspace.rootPath ? path.join(this.workspace.rootPath, `${stem}.html`) : `${stem}.html`,
+            filters: [{ name: 'HTML 网页', extensions: ['html', 'htm'] }]
+        });
+        if (res.canceled || !res.filePath) return;
+        try {
+            fs.writeFileSync(res.filePath, html, 'utf8');
+            this.execEditorCommand('showToast', '已导出 HTML');
+        } catch (err) {
+            dialog.showErrorBox('导出 HTML 失败', err.message || String(err));
+        }
+    }
+
+    printDocument() {
+        this.win.webContents.print({ silent: false, printBackground: true });
+    }
+
+    // ==================== Sidebar File Operations ====================
+    _promptInput({ title, message, defaultValue, selectStem = false }) {
+        return new Promise((resolve) => {
+            if (!this.isWebReady || this.win.isDestroyed()) {
+                resolve({ ok: false, value: '' });
+                return;
+            }
+            const requestId = crypto.randomUUID();
+            this.pendingPrompts.set(requestId, resolve);
+            this.callRenderer('promptInput', { requestId, title, message, defaultValue, selectStem });
+        });
+    }
+
+    async promptCreateFile(dirPath) {
+        const targetDir = dirPath || this.workspace.rootPath;
+        if (!targetDir) {
+            await this.openFolderDialog();
+            return;
+        }
+        const { ok, value } = await this._promptInput({
+            title: '新建 Markdown 文件',
+            message: `将在 ${path.basename(targetDir)} 中创建文件：`,
+            defaultValue: '新文档.md',
+            selectStem: true
+        });
+        if (!ok) return;
+        try {
+            const created = WorkspaceModel.createMarkdownFile(targetDir, value);
+            this.pushWorkspaceToWeb();
+            this.openFile(created);
+        } catch (err) {
+            dialog.showErrorBox('创建文件失败', err.message || String(err));
+        }
+    }
+
+    async promptCreateFolder(dirPath) {
+        const { ok, value } = await this._promptInput({
+            title: '新建文件夹',
+            message: '请输入文件夹名称：',
+            defaultValue: '新建文件夹'
+        });
+        if (!ok) return;
+        try {
+            WorkspaceModel.createFolder(dirPath, value);
+            this.pushWorkspaceToWeb();
+        } catch (err) {
+            dialog.showErrorBox('创建文件夹失败', err.message || String(err));
+        }
+    }
+
+    async promptRenameItem(itemPath) {
+        const { ok, value } = await this._promptInput({
+            title: '重命名',
+            message: '输入新的名称：',
+            defaultValue: path.basename(itemPath),
+            selectStem: !fs.statSync(itemPath).isDirectory()
+        });
+        if (!ok) return;
+        try {
+            const renamed = WorkspaceModel.renameItem(itemPath, value);
+            const existingTab = this.tabManager.tabForFilePath(itemPath);
+            if (existingTab) {
+                try { existingTab.doc.load(renamed); } catch {}
+                this.pushTabsToWeb();
+                if (existingTab.id === this.tabManager.activeTabID) {
+                    this.pushActiveDocumentToWeb({ restoreScroll: true });
+                }
+            }
+            this.pushWorkspaceToWeb();
+        } catch (err) {
+            dialog.showErrorBox('重命名失败', err.message || String(err));
+        }
+    }
+
+    async trashItem(itemPath) {
+        try {
+            await shell.trashItem(path.resolve(itemPath));
+            const openTab = this.tabManager.tabForFilePath(itemPath);
+            if (openTab) {
+                await this.closeTab(openTab.id, false);
+            }
+            this.pushWorkspaceToWeb();
+            this.execEditorCommand('showToast', '已移到回收站');
+        } catch (err) {
+            dialog.showErrorBox('删除失败', err.message || String(err));
+        }
+    }
+
+    // ==================== Links & Drag-and-Drop ====================
+    handleOpenLink(href, baseDir) {
+        const trimmed = String(href || '').trim();
+        if (!trimmed) return;
+        if (trimmed.startsWith('#')) {
+            this.callRenderer('scrollToAnchor', trimmed.slice(1));
+            return;
+        }
+        if (/^(https?:\/\/|mailto:)/i.test(trimmed)) {
+            shell.openExternal(trimmed);
+            return;
+        }
+        const hashIdx = trimmed.indexOf('#');
+        const pathPart = hashIdx >= 0 ? trimmed.slice(0, hashIdx) : trimmed;
+        const anchorPart = hashIdx >= 0 ? trimmed.slice(hashIdx + 1) : null;
+        const local = DocumentModel.resolveLocalAssetURL(pathPart, baseDir);
+        if (!local) {
+            this.execEditorCommand('showToast', `未找到链接目标：${trimmed}`);
+            return;
+        }
+        const ext = path.extname(local).replace(/^\./, '').toLowerCase();
+        if (WorkspaceModel.markdownExtensions.has(ext)) {
+            const curPath = this.activeTab.doc.filePath;
+            if (curPath && normalizePathForCompare(local) === normalizePathForCompare(curPath) && anchorPart) {
+                this.callRenderer('scrollToAnchor', anchorPart);
+                return;
+            }
+            this.openFile(local, anchorPart);
+        } else {
+            shell.openPath(local);
+        }
+    }
+
+    handleDroppedPaths(paths) {
+        for (const p of paths) {
+            let stat;
+            try {
+                stat = fs.statSync(p);
+            } catch {
+                continue;
+            }
+            if (stat.isDirectory()) {
+                const resolved = path.resolve(p);
+                this.workspace.setRoot(resolved);
+                preferences.lastFolderPath = resolved;
+                this.pushWorkspaceToWeb();
+                this.execEditorCommand('showFiles');
+                continue;
+            }
+            const ext = path.extname(p).replace(/^\./, '').toLowerCase();
+            if (WorkspaceModel.markdownExtensions.has(ext)) {
+                this.openFile(p);
+            } else if (IMAGE_EXTENSIONS.has(ext)) {
+                const rel = makeRelativePath(path.resolve(p), this.activeTab.doc.baseDirectoryPath);
+                const alt = path.basename(p, path.extname(p));
+                this.execEditorCommand('insertImage', { alt, src: rel });
+            }
+        }
+    }
+
+    // ==================== Dirty Confirmation ====================
+    async confirmSaveOrDiscard(tab) {
+        if (!tab.doc.isDirty) return true;
+        const res = await dialog.showMessageBox(this.win, {
+            type: 'warning',
+            title: '未保存的更改',
+            message: `是否保存对“${tab.doc.title}”的更改？`,
+            detail: '如果不保存，未保存的修改将会丢失。',
+            buttons: ['保存', '不保存', '取消'],
+            defaultId: 0,
+            cancelId: 2,
+            noLink: true
+        });
+        if (res.response === 0) {
+            return await this.saveDocument(false, tab);
+        }
+        if (res.response === 1) {
+            tab.doc.isDirty = false;
+            this.pushTabsToWeb();
+            return true;
+        }
+        return false;
+    }
+
+    async confirmCloseAllDirtyTabs() {
+        for (const tab of [...this.tabManager.dirtyTabs]) {
+            const ok = await this.confirmSaveOrDiscard(tab);
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    // ==================== Settings & AI Service Bridge ====================
+    handleSaveSettings(payload) {
+        if (payload.theme) {
+            preferences.theme = payload.theme;
+            this.applyWindowAppearance(payload.theme);
+            rebuildAppMenu();
+        }
+        if (typeof payload.zoom === 'number') preferences.zoom = payload.zoom;
+        if (payload.pageWidth) preferences.pageWidth = String(payload.pageWidth);
+        if (typeof payload.sidebarOpen === 'boolean') preferences.sidebarOpen = payload.sidebarOpen;
+        if (typeof payload.defaultReadOnly === 'boolean') preferences.defaultReadOnly = payload.defaultReadOnly;
+
+        const tr = payload.translation;
+        if (tr && typeof tr === 'object') {
+            if (tr.clearApiKey) {
+                secretStore.deepSeekAPIKey = '';
+            } else if (typeof tr.apiKey === 'string' && tr.apiKey.trim()) {
+                secretStore.deepSeekAPIKey = tr.apiKey;
+            }
+            if (typeof tr.baseURL === 'string') {
+                preferences.translationBaseURL = tr.baseURL.trim() || 'https://api.deepseek.com';
+            }
+            if (typeof tr.model === 'string') {
+                const clean = tr.model.trim();
+                preferences.translationModel = clean || preferences.translationCachedModels[0] || '';
+            }
+            if (tr.targetLang) preferences.translationTargetLang = tr.targetLang;
+            if (tr.style) preferences.translationStyle = tr.style;
+            if (typeof tr.customPrompt === 'string') preferences.translationCustomPrompt = tr.customPrompt;
+            if (typeof tr.translateTables === 'boolean') preferences.bilingualTranslateTables = tr.translateTables;
+        }
+
+        const ak = payload.ask;
+        if (ak && typeof ak === 'object') {
+            if (typeof ak.reuseTranslationKey === 'boolean') preferences.askReuseTranslationKey = ak.reuseTranslationKey;
+            if (ak.clearApiKey) {
+                secretStore.askAPIKey = '';
+            } else if (typeof ak.apiKey === 'string' && ak.apiKey.trim()) {
+                secretStore.askAPIKey = ak.apiKey;
+            }
+            if (typeof ak.baseURL === 'string') {
+                preferences.askBaseURL = ak.baseURL.trim() || 'https://api.deepseek.com';
+            }
+            if (typeof ak.model === 'string') {
+                const clean = ak.model.trim();
+                preferences.askModel = clean || preferences.askCachedModels[0] || '';
+            }
+            if (typeof ak.systemPrompt === 'string') preferences.askSystemPrompt = ak.systemPrompt;
+            if (typeof ak.includeContext === 'boolean') preferences.askIncludeContext = ak.includeContext;
+        }
+
+        this.pushSettingsToWeb();
+        this.callRenderer('applyPreferences', preferences.toDictionary(secretStore, translationService));
+        this.execEditorCommand('showToast', '设置已保存');
+    }
+
+    async handleTestTranslation(payload) {
+        const res = await translationService.testConnection({
+            apiKey: payload.apiKey,
+            baseURL: payload.baseURL ?? preferences.translationBaseURL,
+            model: payload.model ?? preferences.translationModel
+        });
+        this.callRenderer('receiveTranslationTestResult', {
+            ok: res.ok,
+            message: res.ok ? res.message : (res.error && res.error.message) || '连接失败'
+        });
+    }
+
+    async handleTestAsk(payload) {
+        const res = await translationService.testConnection({
+            apiKey: payload.apiKey,
+            baseURL: payload.baseURL ?? preferences.askBaseURL,
+            model: payload.model ?? preferences.askModel,
+            fallbackToAskKey: true,
+            reuseTranslationKey: typeof payload.reuseTranslationKey === 'boolean'
+                ? payload.reuseTranslationKey
+                : preferences.askReuseTranslationKey
+        });
+        this.callRenderer('receiveAskTestResult', {
+            ok: res.ok,
+            message: res.ok ? res.message : (res.error && res.error.message) || '连接失败'
+        });
+    }
+
+    async handleFetchModels(payload) {
+        const target = payload.target || 'translation';
+        const fallbackToAsk = target === 'ask';
+        const reuse = typeof payload.reuseTranslationKey === 'boolean'
+            ? payload.reuseTranslationKey
+            : preferences.askReuseTranslationKey;
+        const baseURL = payload.baseURL ?? (fallbackToAsk ? preferences.askBaseURL : preferences.translationBaseURL);
+
+        const res = await translationService.fetchAvailableModels({
+            apiKey: payload.apiKey,
+            baseURL,
+            fallbackToAskKey: fallbackToAsk,
+            reuseTranslationKey: reuse
+        });
+
+        if (res.ok) {
+            const models = res.models;
+            if (fallbackToAsk) {
+                preferences.askCachedModels = models;
+                if ((!preferences.askModel || !models.includes(preferences.askModel)) && models.length > 0) {
+                    preferences.askModel = models[0];
+                }
+            } else {
+                preferences.translationCachedModels = models;
+                if ((!preferences.translationModel || !models.includes(preferences.translationModel)) && models.length > 0) {
+                    preferences.translationModel = models[0];
+                }
+                if (preferences.askReuseTranslationKey && preferences.askBaseURL === baseURL) {
+                    preferences.askCachedModels = models;
+                    if ((!preferences.askModel || !models.includes(preferences.askModel)) && models.length > 0) {
+                        preferences.askModel = models[0];
+                    }
+                }
+            }
+            this.callRenderer('receiveModelsList', { ok: true, target, models });
+        } else {
+            this.callRenderer('receiveModelsList', {
+                ok: false,
+                target,
+                message: (res.error && res.error.message) || '拉取模型列表失败'
+            });
+        }
+    }
+
+    handleTranslateSelection(payload) {
+        const { requestID, text, targetLang, bypassCache } = payload;
+        if (!requestID || typeof text !== 'string') return;
+        translationService.streamTranslateSelection({
+            requestID,
+            text,
+            targetLang,
+            bypassCache: Boolean(bypassCache),
+            onDelta: (delta) => this.callRenderer('onSelectionTranslateDelta', { requestID, delta }),
+            onDone: (result) => this.callRenderer('onSelectionTranslateDone', { requestID, result }),
+            onError: (message, needApiKey) => this.callRenderer('onSelectionTranslateError', { requestID, message, needApiKey })
+        });
+    }
+
+    handleAskSelection(payload) {
+        const { requestID, selectedText, question, history, docTitle, surroundingContext } = payload;
+        if (!requestID || typeof selectedText !== 'string' || typeof question !== 'string') return;
+        translationService.streamAskSelection({
+            requestID,
+            selectedText,
+            question,
+            history: Array.isArray(history) ? history : [],
+            docTitle: docTitle || this.activeTab.doc.title,
+            surroundingContext,
+            onDelta: (delta, reasoning) => this.callRenderer('onAskDelta', { requestID, delta, reasoning }),
+            onDone: (result, reasoning) => this.callRenderer('onAskDone', { requestID, result, reasoning }),
+            onError: (message, needApiKey) => this.callRenderer('onAskError', { requestID, message, needApiKey })
+        });
+    }
+
+    handleTranslateBilingualBatch(payload) {
+        const { batchID, items, bypassCache } = payload;
+        if (!batchID || !Array.isArray(items) || items.length === 0) return;
+        const cleanItems = items
+            .filter(i => i && typeof i.id === 'string' && typeof i.text === 'string')
+            .map(i => ({ id: i.id, text: i.text }));
+        if (cleanItems.length === 0) return;
+
+        translationService.translateBilingualBatch({
+            batchID,
+            items: cleanItems,
+            bypassCache: Boolean(bypassCache),
+            onResults: (results, isFinal) => this.callRenderer('onBilingualBatchResult', { batchID, results, final: isFinal }),
+            onError: (message, needApiKey) => this.callRenderer('onBilingualBatchError', { batchID, message, needApiKey })
+        });
+    }
+}
+
+function createWindow(opts = {}) {
+    return new WindowController(opts);
+}
+
+function openExternalPaths(paths) {
+    for (const p of paths) {
+        let stat;
+        try {
+            stat = fs.statSync(p);
+        } catch {
+            continue;
+        }
+        if (stat.isDirectory()) {
+            createWindow({ initialFolderPath: p });
+        } else {
+            const active = getActiveController();
+            if (active) {
+                active.openFile(p);
+                if (active.win.isMinimized()) active.win.restore();
+                active.win.focus();
+            } else {
+                createWindow({ initialFilePath: p });
+            }
+        }
+    }
+}
+
+// ==================== App Lifecycle ====================
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+    app.quit();
+} else {
+    if (process.platform === 'win32') {
+        app.setAppUserModelId('com.juicemd.app');
+    }
+
+    app.on('second-instance', (_event, argv, workingDirectory) => {
+        const cliPaths = extractCliPaths(argv, workingDirectory);
+        if (cliPaths.length > 0) {
+            openExternalPaths(cliPaths);
+            return;
+        }
+        const active = getActiveController();
+        if (active) {
+            if (active.win.isMinimized()) active.win.restore();
+            active.win.focus();
+        } else {
+            createWindow();
+        }
+    });
+
+    app.whenReady().then(() => {
+        preferences = new Preferences();
+        secretStore = new SecretStore(null, safeStorage);
+        translationService = new TranslationService(preferences, secretStore);
+
+        protocol.handle('juicemd-local', async (request) => {
+            try {
+                const u = new URL(request.url);
+                const src = u.searchParams.get('src') || '';
+                const base = u.searchParams.get('base') || '';
+                const resolved = DocumentModel.resolveLocalAssetURL(src, base);
+                if (!resolved) {
+                    return new Response('Not Found', { status: 404 });
+                }
+                const data = await fs.promises.readFile(resolved);
+                const ext = path.extname(resolved).toLowerCase();
+                return new Response(data, {
+                    status: 200,
+                    headers: { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' }
+                });
+            } catch {
+                return new Response('Not Found', { status: 404 });
+            }
+        });
+
+        ipcMain.on('juicemd-action', (event, msg) => {
+            const ctrl = controllersByWebContentsId.get(event.sender.id);
+            if (!ctrl || !msg || !msg.action) return;
+            ctrl.handleAction(msg.action, msg.payload || {});
+        });
+
+        rebuildAppMenu();
+
+        const cliPaths = extractCliPaths(process.argv, process.cwd());
+        if (cliPaths.length > 0) {
+            openExternalPaths(cliPaths);
+        }
+        if (controllers.size === 0) {
+            createWindow();
+        }
+    });
+
+    app.on('window-all-closed', () => {
+        if (process.platform !== 'darwin') {
+            app.quit();
+        }
+    });
+
+    app.on('activate', () => {
+        if (controllers.size === 0) {
+            createWindow();
+        }
+    });
+}

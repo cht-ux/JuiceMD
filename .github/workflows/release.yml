@@ -7,16 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version without leading v (e.g. 1.0.0)'
+        description: 'Release version without leading v (e.g. 1.1.0)'
         required: true
-        default: '1.0.0'
+        default: '1.1.0'
 
 permissions:
   contents: write
 
 jobs:
   release-macos:
-    name: Build & Publish macOS DMG
+    name: Build macOS Universal DMG
     runs-on: macos-latest
 
     steps:
@@ -32,7 +32,7 @@ jobs:
           fi
           echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
 
-      - name: Run unit tests
+      - name: Run macOS unit tests
         run: make test
 
       - name: Build Universal App & DMG
@@ -46,10 +46,99 @@ jobs:
           shasum -a 256 "JuiceMD-${VERSION}-macOS-universal.dmg" > "JuiceMD-${VERSION}-macOS-universal.dmg.sha256"
           cat "JuiceMD-${VERSION}-macOS-universal.dmg.sha256"
 
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-artifacts
+          path: |
+            dist/JuiceMD-${{ env.VERSION }}-macOS-universal.dmg
+            dist/JuiceMD-${{ env.VERSION }}-macOS-universal.dmg.sha256
+
+  release-windows:
+    name: Build Windows x64 & ARM64 Installers
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Resolve version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            VERSION="${{ inputs.version }}"
+          else
+            VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Install Windows Electron dependencies
+        working-directory: windows
+        run: npm install --no-audit --no-fund
+
+      - name: Run Windows lint & tests
+        working-directory: windows
+        run: |
+          npm run lint
+          npm test
+
+      - name: Generate icon & build Windows x64 + ARM64 installers
+        working-directory: windows
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npm version "${VERSION}" --no-git-tag-version --allow-same-version
+          npm run icon
+          npx electron-builder --win nsis portable --x64
+          npx electron-builder --win nsis portable --arm64
+
+      - name: Compute SHA-256 checksums
+        working-directory: windows/dist
+        shell: bash
+        run: |
+          for f in JuiceMD-${VERSION}-Windows-*.exe; do
+            sha256sum "$f" > "${f}.sha256"
+            cat "${f}.sha256"
+          done
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-artifacts
+          path: |
+            windows/dist/JuiceMD-${{ env.VERSION }}-Windows-*.exe
+            windows/dist/JuiceMD-${{ env.VERSION }}-Windows-*.exe.sha256
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [release-macos, release-windows]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download macOS artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-macos-artifacts
+          path: release-assets
+
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-windows-artifacts
+          path: release-assets
+
+      - name: List release assets
+        run: ls -lh release-assets
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref_name }}
           generate_release_notes: true
-          files: |
-            dist/JuiceMD-${{ env.VERSION }}-macOS-universal.dmg
-            dist/JuiceMD-${{ env.VERSION }}-macOS-universal.dmg.sha256
+          files: release-assets/*

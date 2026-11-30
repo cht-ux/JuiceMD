@@ -25,7 +25,7 @@ jobs:
             node --check "$f"
           done
 
-      - name: Run unit tests
+      - name: Run macOS unit tests
         run: make test
 
       - name: Build Universal JuiceMD.app
@@ -35,3 +35,39 @@ jobs:
         run: |
           codesign --verify --deep --strict dist/JuiceMD.app
           lipo -archs dist/JuiceMD.app/Contents/MacOS/JuiceMD
+
+  windows-build-and-test:
+    name: Build & Test (Windows)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Windows Electron dependencies
+        working-directory: windows
+        run: npm install --no-audit --no-fund
+
+      - name: Check JS syntax & run Windows unit tests
+        working-directory: windows
+        run: |
+          npm run lint
+          npm test
+
+      - name: Build unpacked Windows app (x64)
+        working-directory: windows
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npm run pack:dir
+
+      - name: Verify unpacked Windows bundle
+        shell: bash
+        run: |
+          test -f windows/dist/win-unpacked/JuiceMD.exe
+          test -f windows/dist/win-unpacked/resources/WebResources/editor.html
+          test -f windows/dist/win-unpacked/resources/Samples/Welcome-to-JuiceMD.md

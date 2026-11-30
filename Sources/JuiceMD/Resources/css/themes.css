@@ -291,3 +291,27 @@ html[data-theme="carbon"] {
     --hl-add: #7ee787;
     --hl-del: #ffa198;
 }
+
+/* Windows Platform Native Typography Overrides */
+html.platform-win,
+html.platform-win[data-theme="github"],
+html.platform-win[data-theme="gothic"],
+html.platform-win[data-theme="night"],
+html.platform-win[data-theme="carbon"] {
+    --font-ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    --font-body: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    --font-heading: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, "Courier New", monospace;
+}
+
+html.platform-win[data-theme="newsprint"] {
+    --font-body: Georgia, "Times New Roman", "Noto Serif SC", "SimSun", serif;
+    --font-heading: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+}
+
+html.platform-win[data-theme="pixyll"] {
+    --font-body: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    --font-heading: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+    --font-mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+}
