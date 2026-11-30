@@ -90,6 +90,9 @@ npm run dist:arm64  # 打包 Windows ARM64 Setup.exe 与 Portable.exe
 
 ## 更新日志
 
+### v1.1.1
+- 全新设计 **JuiceMD 双平台应用图标（鲜橙文档页 / Fresh Citrus Doc）**：同步升级 macOS `.icns`（16–1024px）与 Windows `.ico`（16–256px）生成脚本，突出 `JUICE` 品牌标识、鲜橙切片与书签/高亮阅读文档视觉元素
+
 ### v1.1.0
 - 新增完整 **Windows 10/11 桌面端适配**（Electron + x64 & ARM64 NSIS 安装包 / Portable 便携版）
 - 实现跨平台共享前端架构：自动映射 `Ctrl`/`Alt` 快捷键与提示文案、Windows 一体化标题栏控制按钮适配、内嵌菜单按钮及 Fluent/Segoe UI 字体系统

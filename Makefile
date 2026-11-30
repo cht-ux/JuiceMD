@@ -1,7 +1,7 @@
 .PHONY: build app app-universal dmg run test win-lint win-test win-icon clean
 
 ARCH := arm64
-VERSION := 1.1.0
+VERSION := 1.1.1
 APP_PATH := dist/JuiceMD.app
 CACHE_BASE := /tmp/juicemd-build-cache
 SPM_ENV := CLANG_MODULE_CACHE_PATH=$(CACHE_BASE)/modcache SWIFT_MODULECACHE_PATH=$(CACHE_BASE)/modcache TMPDIR=$(CACHE_BASE)/tmp
