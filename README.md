@@ -90,6 +90,9 @@ npm run dist:arm64  # 打包 Windows ARM64 Setup.exe 与 Portable.exe
 
 ## 更新日志
 
+### v1.1.2
+- 修复 Windows 版关闭窗口/退出应用时因 `BrowserWindow` `closed` 事件中访问已销毁 `webContents` 导致的 `TypeError: Object has been destroyed` 主进程弹窗报错，并加固窗口/渲染器生命周期销毁检查
+
 ### v1.1.1
 - 全新设计 **JuiceMD 双平台应用图标（鲜橙文档页 / Fresh Citrus Doc）**：同步升级 macOS `.icns`（16–1024px）与 Windows `.ico`（16–256px）生成脚本，突出 `JUICE` 品牌标识、鲜橙切片与书签/高亮阅读文档视觉元素
 

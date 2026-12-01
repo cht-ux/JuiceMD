@@ -150,15 +150,15 @@ let currentAppMenu = null;
 
 function getActiveController() {
     const focused = BrowserWindow.getFocusedWindow();
-    if (focused) {
+    if (focused && !focused.isDestroyed() && focused.webContents && !focused.webContents.isDestroyed()) {
         const match = controllersByWebContentsId.get(focused.webContents.id);
-        if (match && !match.win.isDestroyed()) return match;
+        if (match && match.isAlive) return match;
     }
-    if (lastFocusedController && !lastFocusedController.win.isDestroyed()) {
+    if (lastFocusedController && lastFocusedController.isAlive) {
         return lastFocusedController;
     }
     for (const c of controllers) {
-        if (!c.win.isDestroyed()) return c;
+        if (c.isAlive) return c;
     }
     return null;
 }
@@ -176,7 +176,10 @@ function rebuildAppMenu() {
         exportHTML: () => getActiveController()?.exportHTML(),
         print: () => getActiveController()?.printDocument(),
         closeTab: () => getActiveController()?.closeCurrentTabOrWindow(),
-        closeWindow: () => getActiveController()?.win.close(),
+        closeWindow: () => {
+            const c = getActiveController();
+            if (c && c.isAlive) c.win.close();
+        },
         openSettings: () => (getActiveController() || createWindow()).execEditorCommand('openSettings'),
         quit: () => app.quit(),
         exec: (cmd, arg) => getActiveController()?.execEditorCommand(cmd, arg),
@@ -196,17 +199,17 @@ function rebuildAppMenu() {
         },
         toggleFullscreen: () => {
             const c = getActiveController();
-            if (c) c.win.setFullScreen(!c.win.isFullScreen());
+            if (c && c.isAlive) c.win.setFullScreen(!c.win.isFullScreen());
         },
         toggleDevTools: () => {
             const c = getActiveController();
-            if (c) c.win.webContents.toggleDevTools();
+            if (c && c.isAlive) c.win.webContents.toggleDevTools();
         },
         prevTab: () => getActiveController()?.selectPreviousTab(),
         nextTab: () => getActiveController()?.selectNextTab(),
         toggleMaximize: () => {
             const c = getActiveController();
-            if (!c) return;
+            if (!c || !c.isAlive) return;
             if (c.win.isMaximized()) c.win.unmaximize();
             else c.win.maximize();
         },
@@ -221,7 +224,7 @@ function rebuildAppMenu() {
 function showAboutDialog() {
     const parent = getActiveController()?.win;
     const archLabel = process.arch === 'arm64' ? 'Windows ARM64 原生版' : 'Windows x64 原生版';
-    const version = app.getVersion() || '1.1.0';
+    const version = app.getVersion() || '1.1.2';
     dialog.showMessageBox(parent || undefined, {
         type: 'info',
         title: '关于 JuiceMD',
@@ -268,8 +271,9 @@ class WindowController {
             }
         });
 
+        this.webContentsId = this.win.webContents.id;
         controllers.add(this);
-        controllersByWebContentsId.set(this.win.webContents.id, this);
+        controllersByWebContentsId.set(this.webContentsId, this);
         lastFocusedController = this;
 
         if (initialFolderPath) {
@@ -302,6 +306,15 @@ class WindowController {
     get activeTab() {
         if (this.tabManager.activeTab) return this.tabManager.activeTab;
         return this.tabManager.newUntitledTab();
+    }
+
+    get isAlive() {
+        return Boolean(
+            this.win &&
+            !this.win.isDestroyed() &&
+            this.win.webContents &&
+            !this.win.webContents.isDestroyed()
+        );
     }
 
     _bindWindowEvents() {
@@ -356,16 +369,21 @@ class WindowController {
                 resolver({ ok: false, value: '' });
             }
             this.pendingPrompts.clear();
-            controllersByWebContentsId.delete(this.win.webContents.id);
+            controllersByWebContentsId.delete(this.webContentsId);
             controllers.delete(this);
             if (lastFocusedController === this) {
                 lastFocusedController = controllers.values().next().value || null;
+            }
+            if (controllers.size === 0 && translationService) {
+                translationService.cancelSelectionTranslation();
+                translationService.cancelAskSelection();
+                translationService.cancelAllBilingualTranslations();
             }
         });
     }
 
     applyWindowAppearance(theme) {
-        if (this.win.isDestroyed()) return;
+        if (!this.isAlive) return;
         const style = themeWindowStyle(theme);
         this.win.setBackgroundColor(style.bg);
         if (process.platform === 'win32' && typeof this.win.setTitleBarOverlay === 'function') {
@@ -380,7 +398,7 @@ class WindowController {
     }
 
     callRenderer(fnName, ...args) {
-        if (!this.isWebReady || this.win.isDestroyed()) return;
+        if (!this.isWebReady || !this.isAlive) return;
         this.win.webContents.send('native-call', fnName, args);
     }
 
@@ -390,7 +408,7 @@ class WindowController {
 
     async snapshotActiveTab() {
         const current = this.tabManager.activeTab;
-        if (!this.isWebReady || !current || this.win.isDestroyed()) return;
+        if (!this.isWebReady || !current || !this.isAlive) return;
         try {
             const dict = await this.win.webContents.executeJavaScript(
                 'window.JuiceApp ? window.JuiceApp.getTabSnapshot() : null'
@@ -403,7 +421,7 @@ class WindowController {
     }
 
     _updateWindowTitle() {
-        if (this.win.isDestroyed()) return;
+        if (!this.isAlive) return;
         const tab = this.tabManager.activeTab;
         const title = tab ? tab.doc.title : 'JuiceMD';
         const dirtyMark = this.tabManager.hasDirtyTabs ? '• ' : '';
@@ -523,7 +541,7 @@ class WindowController {
                 if (typeof payload.width === 'number') preferences.sidebarWidth = payload.width;
                 break;
             case 'popupAppMenu':
-                if (currentAppMenu) {
+                if (currentAppMenu && this.isAlive) {
                     const x = typeof payload.x === 'number' ? Math.round(payload.x) : 8;
                     const y = typeof payload.y === 'number' ? Math.round(payload.y) : 36;
                     currentAppMenu.popup({ window: this.win, x, y });
@@ -654,7 +672,7 @@ class WindowController {
     closeCurrentTabOrWindow() {
         const currentID = this.tabManager.activeTabID;
         if (!currentID) {
-            this.win.close();
+            if (this.isAlive) this.win.close();
             return;
         }
         this.closeTab(currentID, true);
@@ -671,7 +689,7 @@ class WindowController {
         if (!next) {
             if (closeWindowIfLast) {
                 this.isForceClosing = true;
-                this.win.close();
+                if (this.isAlive) this.win.close();
             } else {
                 this.tabManager.newUntitledTab('', true);
                 this.pushActiveDocumentToWeb();
@@ -803,7 +821,7 @@ class WindowController {
         const tab = targetTab || this.activeTab;
         const isActive = tab.id === this.tabManager.activeTabID;
         let currentText = tab.doc.content;
-        if (isActive && this.isWebReady && !this.win.isDestroyed()) {
+        if (isActive && this.isWebReady && this.isAlive) {
             try {
                 const res = await this.win.webContents.executeJavaScript(
                     'window.JuiceApp ? window.JuiceApp.getContent() : ""'
@@ -872,13 +890,14 @@ class WindowController {
 
     // ==================== Export PDF, Export HTML & Print ====================
     async exportPDF() {
+        if (!this.isAlive) return;
         const stem = path.basename(this.activeTab.doc.title, path.extname(this.activeTab.doc.title));
         const res = await dialog.showSaveDialog(this.win, {
             title: '导出为 PDF',
             defaultPath: this.workspace.rootPath ? path.join(this.workspace.rootPath, `${stem}.pdf`) : `${stem}.pdf`,
             filters: [{ name: 'PDF 文档', extensions: ['pdf'] }]
         });
-        if (res.canceled || !res.filePath) return;
+        if (res.canceled || !res.filePath || !this.isAlive) return;
         try {
             const pdfBuffer = await this.win.webContents.printToPDF({
                 printBackground: true,
@@ -892,13 +911,14 @@ class WindowController {
     }
 
     async exportHTML() {
+        if (!this.isAlive) return;
         let html = '';
         try {
             html = await this.win.webContents.executeJavaScript(
                 'window.JuiceApp ? window.JuiceApp.exportStandaloneHTML() : ""'
             );
         } catch {}
-        if (!html) return;
+        if (!html || !this.isAlive) return;
 
         const stem = path.basename(this.activeTab.doc.title, path.extname(this.activeTab.doc.title));
         const res = await dialog.showSaveDialog(this.win, {
@@ -916,13 +936,14 @@ class WindowController {
     }
 
     printDocument() {
+        if (!this.isAlive) return;
         this.win.webContents.print({ silent: false, printBackground: true });
     }
 
     // ==================== Sidebar File Operations ====================
     _promptInput({ title, message, defaultValue, selectStem = false }) {
         return new Promise((resolve) => {
-            if (!this.isWebReady || this.win.isDestroyed()) {
+            if (!this.isWebReady || !this.isAlive) {
                 resolve({ ok: false, value: '' });
                 return;
             }

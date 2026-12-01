@@ -306,4 +306,11 @@ test('Shared frontend Markdown/Math/Mermaid/Syntax/Style engines & Windows menu 
     const template = buildMenuTemplate(dummyHandlers, 'carbon');
     assert.equal(template.length, 8);
     assert.ok(!JSON.stringify(template).includes('⌘'));
+
+    // Guard regression: closed handler must use cached webContentsId, never destroyed win.webContents
+    const mainSrc = fs.readFileSync(path.resolve(__dirname, '..', 'src', 'main.js'), 'utf8');
+    const closedMatch = mainSrc.match(/this\.win\.on\('closed',\s*\(\)\s*=>\s*\{([\s\S]*?)\n\s*\}\);/);
+    assert.ok(closedMatch, 'closed handler must exist in main.js');
+    assert.ok(!closedMatch[1].includes('this.win.webContents'), 'closed handler must not dereference destroyed webContents');
+    assert.ok(closedMatch[1].includes('this.webContentsId'), 'closed handler must use cached webContentsId');
 });
