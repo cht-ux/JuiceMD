@@ -17,6 +17,59 @@ public struct FileTreeNode: Codable, Equatable {
     }
 }
 
+public struct WorkspaceSearchLineMatch: Codable, Equatable {
+    public let line: Int
+    public let preview: String
+    public let matchStart: Int
+    public let matchLength: Int
+
+    public init(line: Int, preview: String, matchStart: Int, matchLength: Int) {
+        self.line = line
+        self.preview = preview
+        self.matchStart = matchStart
+        self.matchLength = matchLength
+    }
+}
+
+public struct WorkspaceSearchFileResult: Codable, Equatable {
+    public let name: String
+    public let path: String
+    public let relativePath: String
+    public let matches: [WorkspaceSearchLineMatch]
+
+    public init(name: String, path: String, relativePath: String, matches: [WorkspaceSearchLineMatch]) {
+        self.name = name
+        self.path = path
+        self.relativePath = relativePath
+        self.matches = matches
+    }
+}
+
+public struct WorkspaceSearchResponse: Codable, Equatable {
+    public let query: String
+    public let totalMatches: Int
+    public let totalFiles: Int
+    public let truncated: Bool
+    public let error: String?
+    public let results: [WorkspaceSearchFileResult]
+
+    public init(
+        query: String,
+        totalMatches: Int,
+        totalFiles: Int,
+        truncated: Bool,
+        error: String?,
+        results: [WorkspaceSearchFileResult]
+    ) {
+        self.query = query
+        self.totalMatches = totalMatches
+        self.totalFiles = totalFiles
+        self.truncated = truncated
+        self.error = error
+        self.results = results
+    }
+}
+
 public final class WorkspaceModel {
     public static let markdownExtensions: Set<String> = [
         "md", "markdown", "mdown", "mkd", "mkdn", "mdwn", "mdx", "txt"
@@ -138,5 +191,155 @@ public final class WorkspaceModel {
 
     public static func revealInFinder(at url: URL) {
         NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    private func flattenFiles(_ nodes: [FileTreeNode]) -> [(name: String, path: String, relativePath: String)] {
+        var result: [(String, String, String)] = []
+        for node in nodes {
+            if node.isDirectory {
+                if let children = node.children {
+                    result.append(contentsOf: flattenFiles(children))
+                }
+            } else {
+                result.append((node.name, node.path, node.relativePath))
+            }
+        }
+        return result
+    }
+
+    public func searchContent(
+        query: String,
+        caseSensitive: Bool = false,
+        isRegex: Bool = false,
+        openDirtyOverrides: [String: String] = [:],
+        extraOpenFiles: [(name: String, path: String)] = [],
+        maxMatches: Int = 500
+    ) -> WorkspaceSearchResponse {
+        guard !query.isEmpty else {
+            return WorkspaceSearchResponse(query: query, totalMatches: 0, totalFiles: 0, truncated: false, error: nil, results: [])
+        }
+
+        let pattern = isRegex ? query : NSRegularExpression.escapedPattern(for: query)
+        let options: NSRegularExpression.Options = caseSensitive ? [] : [.caseInsensitive]
+        let regex: NSRegularExpression
+        do {
+            regex = try NSRegularExpression(pattern: pattern, options: options)
+        } catch {
+            return WorkspaceSearchResponse(
+                query: query,
+                totalMatches: 0,
+                totalFiles: 0,
+                truncated: false,
+                error: "正则表达式语法无效",
+                results: []
+            )
+        }
+
+        var candidates = rootURL != nil ? flattenFiles(scanTree()) : []
+        var seenPaths = Set(candidates.map { URL(fileURLWithPath: $0.path).standardizedFileURL.path })
+        for extra in extraOpenFiles {
+            let stdPath = URL(fileURLWithPath: extra.path).standardizedFileURL.path
+            if !seenPaths.contains(stdPath) {
+                seenPaths.insert(stdPath)
+                candidates.append((extra.name, extra.path, extra.name))
+            }
+        }
+
+        var fileResults: [WorkspaceSearchFileResult] = []
+        var totalMatches = 0
+        var truncated = false
+        let maxFileSize = 5 * 1024 * 1024
+        let perFileLimit = 50
+
+        for file in candidates {
+            if totalMatches >= maxMatches {
+                truncated = true
+                break
+            }
+
+            let fileURL = URL(fileURLWithPath: file.path)
+            let stdPath = fileURL.standardizedFileURL.path
+            let contentText: String
+            if let override = openDirtyOverrides[stdPath] {
+                contentText = override
+            } else {
+                let attrs = try? FileManager.default.attributesOfItem(atPath: file.path)
+                if let fileSize = attrs?[.size] as? Int, fileSize > maxFileSize {
+                    continue
+                }
+                guard let loaded = try? DocumentModel.readText(from: fileURL) else { continue }
+                contentText = loaded
+            }
+
+            let normalized = contentText
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+            let lines = normalized.components(separatedBy: "\n")
+            var fileMatches: [WorkspaceSearchLineMatch] = []
+
+            for (idx, lineText) in lines.enumerated() {
+                if totalMatches >= maxMatches || fileMatches.count >= perFileLimit {
+                    if totalMatches >= maxMatches { truncated = true }
+                    break
+                }
+                let nsLine = lineText as NSString
+                let fullRange = NSRange(location: 0, length: nsLine.length)
+                let allMatches = regex.matches(in: lineText, options: [], range: fullRange)
+                guard !allMatches.isEmpty else { continue }
+
+                var handledZeroLength = false
+                for match in allMatches {
+                    if totalMatches >= maxMatches || fileMatches.count >= perFileLimit {
+                        if totalMatches >= maxMatches { truncated = true }
+                        break
+                    }
+                    let range = match.range
+                    if range.length == 0 {
+                        if handledZeroLength { continue }
+                        handledZeroLength = true
+                    }
+
+                    let lineLen = nsLine.length
+                    let clipStart = lineLen > 140 ? max(0, range.location - 40) : 0
+                    let clipEnd = lineLen > 140 ? min(lineLen, max(clipStart + 130, range.location + range.length + 60)) : lineLen
+                    let slice = nsLine.substring(with: NSRange(location: clipStart, length: clipEnd - clipStart))
+                    let prefix = clipStart > 0 ? "…" : ""
+                    let suffix = clipEnd < lineLen ? "…" : ""
+                    let preview = prefix + slice + suffix
+
+                    let localStartNS = range.location - clipStart
+                    let prefixBeforeMatch = (slice as NSString).substring(to: max(0, localStartNS))
+                    let matchedSub = (slice as NSString).substring(with: NSRange(location: max(0, localStartNS), length: min(range.length, (slice as NSString).length - max(0, localStartNS))))
+                    let matchStart = prefix.count + prefixBeforeMatch.count
+                    let matchLength = matchedSub.count
+
+                    fileMatches.append(WorkspaceSearchLineMatch(
+                        line: idx + 1,
+                        preview: preview,
+                        matchStart: matchStart,
+                        matchLength: matchLength
+                    ))
+                    totalMatches += 1
+                }
+            }
+
+            if !fileMatches.isEmpty {
+                fileResults.append(WorkspaceSearchFileResult(
+                    name: file.name,
+                    path: file.path,
+                    relativePath: file.relativePath,
+                    matches: fileMatches
+                ))
+            }
+        }
+
+        return WorkspaceSearchResponse(
+            query: query,
+            totalMatches: totalMatches,
+            totalFiles: fileResults.count,
+            truncated: truncated,
+            error: nil,
+            results: fileResults
+        )
     }
 }

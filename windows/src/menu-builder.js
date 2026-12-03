@@ -1,6 +1,6 @@
 'use strict';
 
-function buildMenuTemplate(handlers, activeTheme = 'github') {
+function buildMenuTemplate(handlers, activeTheme = 'github', followSystem = false) {
     const template = [
         {
             label: '文件',
@@ -47,7 +47,8 @@ function buildMenuTemplate(handlers, activeTheme = 'github') {
                 { label: '复制为 HTML', click: () => handlers.exec('copyAsHtml') },
                 { type: 'separator' },
                 { label: '查找...', accelerator: 'Ctrl+F', registerAccelerator: false, click: () => handlers.exec('find') },
-                { label: '查找并替换...', accelerator: 'Ctrl+H', registerAccelerator: false, click: () => handlers.exec('replace') }
+                { label: '查找并替换...', accelerator: 'Ctrl+H', registerAccelerator: false, click: () => handlers.exec('replace') },
+                { label: '在文件夹中搜索...', accelerator: 'Ctrl+Shift+F', registerAccelerator: false, click: () => handlers.exec('openWorkspaceSearch') }
             ]
         },
         {
@@ -94,6 +95,7 @@ function buildMenuTemplate(handlers, activeTheme = 'github') {
                 { label: '显示/隐藏侧边栏', accelerator: 'Ctrl+Shift+L', registerAccelerator: false, click: () => handlers.exec('toggleSidebar') },
                 { label: '文件树面板', click: () => handlers.exec('showFiles') },
                 { label: '大纲面板', click: () => handlers.exec('showOutline') },
+                { label: '全局搜索面板', click: () => handlers.exec('showSearch') },
                 { type: 'separator' },
                 { label: '源代码模式', accelerator: 'Ctrl+/', registerAccelerator: false, click: () => handlers.exec('toggleSourceMode') },
                 { label: '只读阅读模式', accelerator: 'Ctrl+Shift+R', registerAccelerator: false, click: () => handlers.exec('toggleReadOnly') },
@@ -125,18 +127,30 @@ function buildMenuTemplate(handlers, activeTheme = 'github') {
         {
             label: '主题',
             submenu: [
-                ['github', 'GitHub (默认浅色)'],
-                ['newsprint', 'Newsprint (暖纸衬线)'],
-                ['pixyll', 'Pixyll (极简文艺)'],
-                ['gothic', 'Gothic (无衬线)'],
-                ['night', 'Night (深灰夜间)'],
-                ['carbon', 'Carbon (碳黑深色)']
-            ].map(([id, label]) => ({
-                label,
-                type: 'radio',
-                checked: id === activeTheme,
-                click: () => handlers.selectTheme(id)
-            }))
+                {
+                    label: '跟随系统深浅色',
+                    type: 'checkbox',
+                    checked: Boolean(followSystem),
+                    click: () => handlers.toggleFollowSystemAppearance()
+                },
+                { type: 'separator' },
+                ...['github', 'newsprint', 'pixyll', 'gothic', 'night', 'carbon'].map(id => {
+                    const labels = {
+                        github: 'GitHub (默认浅色)',
+                        newsprint: 'Newsprint (暖纸衬线)',
+                        pixyll: 'Pixyll (极简文艺)',
+                        gothic: 'Gothic (无衬线)',
+                        night: 'Night (深灰夜间)',
+                        carbon: 'Carbon (碳黑深色)'
+                    };
+                    return {
+                        label: labels[id],
+                        type: 'radio',
+                        checked: id === activeTheme,
+                        click: () => handlers.selectTheme(id)
+                    };
+                })
+            ]
         },
         {
             label: '窗口',
@@ -160,9 +174,9 @@ function buildMenuTemplate(handlers, activeTheme = 'github') {
     return template;
 }
 
-function buildApplicationMenu(handlers, activeTheme) {
+function buildApplicationMenu(handlers, activeTheme, followSystem = false) {
     const { Menu } = require('electron');
-    return Menu.buildFromTemplate(buildMenuTemplate(handlers, activeTheme));
+    return Menu.buildFromTemplate(buildMenuTemplate(handlers, activeTheme, followSystem));
 }
 
 module.exports = { buildApplicationMenu, buildMenuTemplate };

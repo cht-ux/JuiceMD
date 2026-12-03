@@ -11,6 +11,7 @@ const {
     DocumentModel,
     TabManager,
     WorkspaceModel,
+    SessionStore,
     TranslationCache,
     TranslationPromptBuilder,
     AskPromptBuilder
@@ -256,8 +257,16 @@ test('TranslationCache, PromptBuilders, Preferences, SecretStore & URL helpers w
         const prefs = new Preferences(path.join(tempDir, 'prefs.json'));
         prefs.theme = 'carbon';
         prefs.pageWidth = '1120';
-        const dict = prefs.toDictionary(secrets, { cache: cache2, sessionTokens: 0, sessionTranslatedUnits: 0 });
-        assert.equal(dict.theme, 'carbon');
+        prefs.followSystemAppearance = true;
+        prefs.preferredLightTheme = 'newsprint';
+        prefs.preferredDarkTheme = 'night';
+        assert.equal(prefs.effectiveTheme(false), 'newsprint');
+        assert.equal(prefs.effectiveTheme(true), 'night');
+        prefs.restoreSession = false;
+        assert.equal(prefs.restoreSession, false);
+        const dict = prefs.toDictionary(secrets, { cache: cache2, sessionTokens: 0, sessionTranslatedUnits: 0 }, true);
+        assert.equal(dict.theme, 'night');
+        assert.equal(dict.followSystemAppearance, true);
         assert.equal(dict.pageWidth, '1120');
         assert.equal(dict.translation.hasApiKey, true);
 
@@ -301,11 +310,31 @@ test('Shared frontend Markdown/Math/Mermaid/Syntax/Style engines & Windows menu 
     const styled = vm.runInContext('CarbonStyle.applySpanStyle("重点", { color: "#e5484d" })', ctx);
     assert.equal(styled, '<span style="color:#e5484d">重点</span>');
 
+    // Verify expanded offline Mermaid diagrams & block line numbers
+    assert.ok(res.blocks.every(b => b.startLine >= 1 && b.endLine >= b.startLine));
+    assert.ok(res.html.includes('data-diagram-act="zoom"'));
+
+    const diagrams = [
+        'flowchart BT\n    subgraph SG[Core]\n        A[(DB)] --> B[[Worker]]\n    end\n    B --> C{{Done}}',
+        'sequenceDiagram\n    Alice->>Alice: SelfCheck\n    Note right of Alice: NoteText\n    loop Retry\n        Alice->>Bob: Ping\n    end',
+        'pie showData\n    title Stats\n    "A" : 40\n    "B" : 60',
+        'stateDiagram-v2\n    [*] --> Idle\n    Idle --> Running : start\n    Running --> [*]',
+        'classDiagram\n    class Doc {\n        +String title\n        +save()\n    }\n    Doc --> Tab : owns',
+        'gantt\n    title Plan\n    section S1\n    Task1 :done, t1, 2026-01-01, 3d\n    Task2 :active, t2, after t1, 2d'
+    ];
+    for (const d of diagrams) {
+        ctx.DIAG = d;
+        const svg = vm.runInContext('CarbonMermaid.render(DIAG)', ctx);
+        assert.ok(svg && svg.includes('<svg') && svg.includes('</svg>'), `Mermaid failed for: ${d.split('\n')[0]}`);
+    }
+
     // Verify Windows menu template structure builds cleanly without macOS glyphs
     const dummyHandlers = new Proxy({}, { get: () => () => {} });
-    const template = buildMenuTemplate(dummyHandlers, 'carbon');
+    const template = buildMenuTemplate(dummyHandlers, 'carbon', true);
     assert.equal(template.length, 8);
     assert.ok(!JSON.stringify(template).includes('⌘'));
+    assert.ok(JSON.stringify(template).includes('在文件夹中搜索...'));
+    assert.ok(JSON.stringify(template).includes('跟随系统深浅色'));
 
     // Guard regression: closed handler must use cached webContentsId, never destroyed win.webContents
     const mainSrc = fs.readFileSync(path.resolve(__dirname, '..', 'src', 'main.js'), 'utf8');
@@ -313,4 +342,65 @@ test('Shared frontend Markdown/Math/Mermaid/Syntax/Style engines & Windows menu 
     assert.ok(closedMatch, 'closed handler must exist in main.js');
     assert.ok(!closedMatch[1].includes('this.win.webContents'), 'closed handler must not dereference destroyed webContents');
     assert.ok(closedMatch[1].includes('this.webContentsId'), 'closed handler must use cached webContentsId');
+});
+
+test('WorkspaceModel.searchContent and SessionStore round-trip correctly', () => {
+    withTempDir((tempDir) => {
+        const sub = path.join(tempDir, 'sub');
+        fs.mkdirSync(sub, { recursive: true });
+        const f1 = path.join(tempDir, 'note.md');
+        fs.writeFileSync(f1, '# Title\nAlpha line\nSearchNeedle here', 'utf8');
+
+        const f2 = path.join(sub, 'wide.md');
+        const bom = Buffer.from([0xff, 0xfe]);
+        const body = Buffer.from('Line1\nSearchNeedle in UTF16', 'utf16le');
+        fs.writeFileSync(f2, Buffer.concat([bom, body]));
+
+        const ws = new WorkspaceModel(tempDir);
+        const r1 = ws.searchContent('searchneedle', { caseSensitive: false });
+        assert.equal(r1.error, null);
+        assert.equal(r1.totalFiles, 2);
+        assert.equal(r1.totalMatches, 2);
+
+        const r2 = ws.searchContent('searchneedle', { caseSensitive: true });
+        assert.equal(r2.totalMatches, 0);
+
+        const bad = ws.searchContent('[broken', { isRegex: true });
+        assert.ok(bad.error);
+
+        const rOverride = ws.searchContent('LiveDirtyHit', {
+            openDirtyOverrides: { [f1]: 'First\nLiveDirtyHit line' }
+        });
+        assert.equal(rOverride.totalFiles, 1);
+        assert.equal(rOverride.results[0].matches[0].line, 2);
+
+        // SessionStore buildSnapshot + save/load
+        const tm = new TabManager();
+        tm.newUntitledTab('# Welcome', true);
+        const doc1 = new DocumentModel();
+        doc1.load(f1);
+        doc1.content = 'Modified';
+        doc1.isDirty = true;
+        const { tab } = tm.openFileTab(f1, doc1);
+        tab.scrollTop = 180;
+
+        const draft = tm.newUntitledTab('Draft content', false);
+        draft.doc.isDirty = true;
+        const discarded = tm.newUntitledTab('Drop me', false);
+        discarded.doc.isDirty = true;
+        tm.selectTab(draft.id);
+
+        const snap = SessionStore.buildSnapshot(tm, new Set([discarded.id]));
+        assert.equal(snap.tabs.length, 2);
+        assert.equal(snap.activeIndex, 1);
+        assert.equal(snap.tabs[0].scrollTop, 180);
+        assert.equal(snap.tabs[1].path, null);
+        assert.equal(snap.tabs[1].draftContent, 'Draft content');
+
+        const store = new SessionStore(path.join(tempDir, 'session.json'));
+        store.save(snap);
+        assert.deepEqual(store.load(), snap);
+        store.clear();
+        assert.equal(store.load(), null);
+    });
 });

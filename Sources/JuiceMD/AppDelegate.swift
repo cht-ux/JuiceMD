@@ -5,6 +5,11 @@ import Foundation
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controllers: [MainWindowController] = []
     private var openedViaFinder = false
+    private var appearanceObservation: NSKeyValueObservation?
+
+    static var isSystemDarkMode: Bool {
+        NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
 
     private var activeController: MainWindowController? {
         if let keyWin = NSApp.keyWindow,
@@ -17,6 +22,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = true
         NSApp.mainMenu = MenuBuilder.buildMainMenu(target: self)
+
+        appearanceObservation = NSApp.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in
+                self?.handleSystemAppearanceChanged()
+            }
+        }
 
         // Open CLI path arguments if passed
         let cliArgs = Array(CommandLine.arguments.dropFirst()).filter { !$0.hasPrefix("-") }
@@ -54,11 +65,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         let dirtyControllers = controllers.filter { !$0.tabManager.dirtyTabs.isEmpty }
-        guard !dirtyControllers.isEmpty else { return .terminateNow }
+        guard !dirtyControllers.isEmpty else {
+            for wc in controllers {
+                wc.saveSessionNow()
+            }
+            return .terminateNow
+        }
 
         var queue = dirtyControllers
         func nextWindow() {
             guard !queue.isEmpty else {
+                for wc in self.controllers {
+                    wc.saveSessionNow()
+                }
                 sender.reply(toApplicationShouldTerminate: true)
                 return
             }
@@ -116,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #else
         let archLabel = "Intel 原生版"
         #endif
-        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.1.2"
+        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.0"
         alert.informativeText = "版本 \(version) (\(archLabel))\n\n受 Typora 启发的极简 macOS Markdown 阅读与写作应用。\n支持实时无缝渲染、浏览器式多标签页、划词与双语对照翻译、AI 划词问答、多主题切换、大纲导航、数学公式、流程图及 PDF/HTML 导出。"
         alert.addButton(withTitle: "好")
         alert.runModal()
@@ -198,6 +217,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         activeController?.execEditorCommand("replace")
     }
 
+    @objc func searchInWorkspace(_ sender: Any?) {
+        activeController?.execEditorCommand("openWorkspaceSearch")
+    }
+
     @objc func applyBlockCommand(_ sender: NSMenuItem) {
         if let cmd = sender.representedObject as? String {
             activeController?.execEditorCommand("block", arg: cmd)
@@ -220,6 +243,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func showOutlinePane(_ sender: Any?) {
         activeController?.execEditorCommand("showOutline")
+    }
+
+    @objc func showSearchPane(_ sender: Any?) {
+        activeController?.execEditorCommand("showSearch")
     }
 
     @objc func toggleSourceMode(_ sender: Any?) {
@@ -259,12 +286,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func handleSystemAppearanceChanged() {
+        guard Preferences.shared.followSystemAppearance else { return }
+        let resolved = Preferences.shared.effectiveTheme(systemIsDark: Self.isSystemDarkMode)
+        MenuBuilder.updateThemeCheckmarks(activeTheme: resolved, followSystem: true)
+        for wc in controllers {
+            wc.applyResolvedTheme(resolved, followSystem: true)
+        }
+    }
+
+    @objc func toggleFollowSystemAppearance(_ sender: Any?) {
+        let next = !Preferences.shared.followSystemAppearance
+        Preferences.shared.followSystemAppearance = next
+        let resolved = Preferences.shared.effectiveTheme(systemIsDark: Self.isSystemDarkMode)
+        MenuBuilder.updateThemeCheckmarks(activeTheme: resolved, followSystem: next)
+        for wc in controllers {
+            wc.applyResolvedTheme(resolved, followSystem: next)
+        }
+    }
+
     @objc func selectTheme(_ sender: NSMenuItem) {
         if let theme = sender.representedObject as? String {
-            Preferences.shared.theme = theme
-            MenuBuilder.updateThemeCheckmarks(activeTheme: theme)
+            Preferences.shared.followSystemAppearance = false
+            Preferences.shared.recordThemeSelection(theme)
+            MenuBuilder.updateThemeCheckmarks(activeTheme: theme, followSystem: false)
             for wc in controllers {
-                wc.execEditorCommand("setTheme", arg: theme)
+                wc.applyResolvedTheme(theme, followSystem: false)
             }
         }
     }

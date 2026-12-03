@@ -376,4 +376,85 @@ final class JuiceMDTests: XCTestCase {
         XCTAssertEqual(followUp[0]["content"], AskPromptBuilder.defaultSystemPrompt)
         XCTAssertEqual(followUp[3]["content"], "那 var 呢？")
     }
+
+    func testWorkspaceFullTextSearchAndOverrides() throws {
+        let sub = tempDir.appendingPathComponent("docs")
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+
+        let f1 = tempDir.appendingPathComponent("guide.md")
+        try "# JuiceMD Guide\n\nAlpha beta\nSearchToken line four".write(to: f1, atomically: true, encoding: .utf8)
+
+        let f2 = sub.appendingPathComponent("utf16.md")
+        let utf16Body = "# UTF16\n\nContains SearchToken in UTF16"
+        var bomData = Data([0xFF, 0xFE])
+        bomData.append(utf16Body.data(using: .utf16LittleEndian)!)
+        try bomData.write(to: f2)
+
+        let ws = WorkspaceModel(rootURL: tempDir)
+
+        // 1. Case-insensitive literal search across root & nested UTF-16LE file
+        let res1 = ws.searchContent(query: "searchtoken", caseSensitive: false, isRegex: false)
+        XCTAssertNil(res1.error)
+        XCTAssertEqual(res1.totalFiles, 2)
+        XCTAssertEqual(res1.totalMatches, 2)
+
+        // 2. Case-sensitive search matches only exact casing
+        let res2 = ws.searchContent(query: "searchtoken", caseSensitive: true, isRegex: false)
+        XCTAssertEqual(res2.totalMatches, 0)
+
+        // 3. Regex search & invalid regex error reporting
+        let res3 = ws.searchContent(query: "Search[A-Z][a-z]+", caseSensitive: true, isRegex: true)
+        XCTAssertEqual(res3.totalMatches, 2)
+        let badRegex = ws.searchContent(query: "[unclosed", caseSensitive: false, isRegex: true)
+        XCTAssertNotNil(badRegex.error)
+
+        // 4. Open dirty override supersedes on-disk content
+        let overrideMap = [f1.standardizedFileURL.path: "# Replaced\nDirtyBufferHit here\nSearchToken removed"]
+        let res4 = ws.searchContent(query: "DirtyBufferHit", openDirtyOverrides: overrideMap)
+        XCTAssertEqual(res4.totalFiles, 1)
+        XCTAssertEqual(res4.results.first?.matches.first?.line, 2)
+    }
+
+    func testSessionStoreAndDraftRecovery() throws {
+        let f1 = tempDir.appendingPathComponent("saved.md")
+        try "Initial disk content".write(to: f1, atomically: true, encoding: .utf8)
+
+        let tm = TabManager()
+        _ = tm.newUntitledTab(content: "# Welcome", isWelcomePlaceholder: true)
+        let doc1 = DocumentModel()
+        _ = try doc1.load(from: f1)
+        doc1.content = "Edited unsaved content"
+        doc1.isDirty = true
+        let (tab1, _) = tm.openFileTab(url: f1, loadedDoc: doc1)
+        tab1.scrollTop = 320
+
+        let draftTab = tm.newUntitledTab(content: "Untitled draft text", isWelcomePlaceholder: false)
+        draftTab.doc.isDirty = true
+        draftTab.scrollTop = 90
+
+        let discardedTab = tm.newUntitledTab(content: "Discarded text", isWelcomePlaceholder: false)
+        discardedTab.doc.isDirty = true
+
+        _ = tm.selectTab(id: draftTab.id)
+
+        let snapshot = SessionStore.buildSnapshot(from: tm, discardedUntitledIDs: [discardedTab.id])
+        XCTAssertEqual(snapshot.tabs.count, 2)
+        XCTAssertEqual(snapshot.activeIndex, 1)
+        XCTAssertEqual(snapshot.tabs[0].path, f1.path)
+        XCTAssertEqual(snapshot.tabs[0].scrollTop, 320)
+        XCTAssertEqual(snapshot.tabs[0].draftContent, "Edited unsaved content")
+        XCTAssertNil(snapshot.tabs[1].path)
+        XCTAssertTrue(snapshot.tabs[1].dirty)
+        XCTAssertEqual(snapshot.tabs[1].draftContent, "Untitled draft text")
+
+        let sessionFile = tempDir.appendingPathComponent("session.json")
+        let store = SessionStore(fileURL: sessionFile)
+        store.save(snapshot)
+
+        let loaded = store.load()
+        XCTAssertEqual(loaded, snapshot)
+
+        store.clear()
+        XCTAssertNil(store.load())
+    }
 }

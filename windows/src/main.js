@@ -10,6 +10,7 @@ const {
     clipboard,
     dialog,
     ipcMain,
+    nativeTheme,
     protocol,
     safeStorage,
     shell
@@ -19,6 +20,7 @@ const {
     DocumentModel,
     TabManager,
     WorkspaceModel,
+    SessionStore,
     normalizePathForCompare
 } = require('./core');
 const { Preferences } = require('./preferences');
@@ -190,11 +192,20 @@ function rebuildAppMenu() {
             }
         },
         selectTheme: (theme) => {
-            preferences.theme = theme;
+            preferences.followSystemAppearance = false;
+            preferences.recordThemeSelection(theme);
             rebuildAppMenu();
             for (const c of controllers) {
-                c.applyWindowAppearance(theme);
-                c.execEditorCommand('setTheme', theme);
+                c.applyResolvedTheme(theme, false);
+            }
+        },
+        toggleFollowSystemAppearance: () => {
+            const next = !preferences.followSystemAppearance;
+            preferences.followSystemAppearance = next;
+            const resolved = preferences.effectiveTheme(nativeTheme.shouldUseDarkColors);
+            rebuildAppMenu();
+            for (const c of controllers) {
+                c.applyResolvedTheme(resolved, next);
             }
         },
         toggleFullscreen: () => {
@@ -217,14 +228,18 @@ function rebuildAppMenu() {
         showAbout: () => showAboutDialog()
     };
 
-    currentAppMenu = buildApplicationMenu(handlers, preferences.theme);
+    currentAppMenu = buildApplicationMenu(
+        handlers,
+        preferences.effectiveTheme(nativeTheme.shouldUseDarkColors),
+        preferences.followSystemAppearance
+    );
     Menu.setApplicationMenu(currentAppMenu);
 }
 
 function showAboutDialog() {
     const parent = getActiveController()?.win;
     const archLabel = process.arch === 'arm64' ? 'Windows ARM64 原生版' : 'Windows x64 原生版';
-    const version = app.getVersion() || '1.1.2';
+    const version = app.getVersion() || '1.2.0';
     dialog.showMessageBox(parent || undefined, {
         type: 'info',
         title: '关于 JuiceMD',
@@ -238,13 +253,17 @@ class WindowController {
     constructor({ initialFilePath = null, initialFolderPath = null } = {}) {
         this.tabManager = new TabManager();
         this.workspace = new WorkspaceModel();
+        this.sessionStore = new SessionStore();
         this.isWebReady = false;
         this.pendingLoads = [];
         this.pendingPrompts = new Map();
+        this.discardedUntitledIDs = new Set();
+        this._sessionSaveTimer = null;
         this.isForceClosing = false;
         this.isCloseConfirmInFlight = false;
 
-        const style = themeWindowStyle(preferences.theme);
+        const effectiveTheme = preferences.effectiveTheme(nativeTheme.shouldUseDarkColors);
+        const style = themeWindowStyle(effectiveTheme);
         const isWin = process.platform === 'win32';
         this.win = new BrowserWindow({
             width: 1200,
@@ -296,7 +315,9 @@ class WindowController {
             ));
         }
 
-        if (initialFilePath) {
+        if (!initialFolderPath && preferences.restoreSession) {
+            this.restoreSessionOrFallback(initialFilePath);
+        } else if (initialFilePath) {
             this.openFile(initialFilePath);
         } else {
             this.loadWelcomeOrEmpty();
@@ -347,21 +368,43 @@ class WindowController {
         });
 
         this.win.on('close', (e) => {
-            if (this.isForceClosing) return;
-            if (this.tabManager.dirtyTabs.length === 0) return;
+            if (this.isForceClosing) {
+                this.saveSessionNow();
+                return;
+            }
+            if (this.tabManager.dirtyTabs.length === 0) {
+                if (this.isWebReady && this.isAlive && !this.isCloseConfirmInFlight) {
+                    e.preventDefault();
+                    this.isCloseConfirmInFlight = true;
+                    this.snapshotActiveTab().finally(() => {
+                        this.isCloseConfirmInFlight = false;
+                        this.saveSessionNow();
+                        this.isForceClosing = true;
+                        if (this.isAlive) this.win.close();
+                    });
+                } else {
+                    this.saveSessionNow();
+                }
+                return;
+            }
             e.preventDefault();
             if (this.isCloseConfirmInFlight) return;
             this.isCloseConfirmInFlight = true;
-            this.confirmCloseAllDirtyTabs().then((proceed) => {
-                this.isCloseConfirmInFlight = false;
-                if (proceed && !this.win.isDestroyed()) {
-                    this.isForceClosing = true;
-                    this.win.close();
-                }
-            });
+            this.snapshotActiveTab()
+                .then(() => this.confirmCloseAllDirtyTabs())
+                .then((proceed) => {
+                    this.isCloseConfirmInFlight = false;
+                    if (proceed && !this.win.isDestroyed()) {
+                        this.saveSessionNow();
+                        this.isForceClosing = true;
+                        this.win.close();
+                    }
+                });
         });
 
         this.win.on('closed', () => {
+            clearTimeout(this._sessionSaveTimer);
+            this._sessionSaveTimer = null;
             for (const tab of this.tabManager.tabs) {
                 tab.doc.stopWatching();
             }
@@ -395,6 +438,11 @@ class WindowController {
                 });
             } catch {}
         }
+    }
+
+    applyResolvedTheme(theme, followSystem) {
+        this.applyWindowAppearance(theme);
+        this.callRenderer('applySystemTheme', { theme, followSystem: Boolean(followSystem) });
     }
 
     callRenderer(fnName, ...args) {
@@ -434,7 +482,7 @@ class WindowController {
         this.callRenderer('setTabs', descs);
     }
 
-    pushActiveDocumentToWeb({ anchor = null, restoreScroll = false } = {}) {
+    pushActiveDocumentToWeb({ anchor = null, restoreScroll = false, lineJump = null } = {}) {
         translationService.cancelAllBilingualTranslations();
         const tab = this.activeTab;
         const payload = {
@@ -447,6 +495,7 @@ class WindowController {
             scrollTop: restoreScroll ? tab.scrollTop : 0
         };
         if (anchor) payload.anchor = anchor;
+        if (lineJump) payload.lineJump = lineJump;
         this._updateWindowTitle();
         this.callRenderer('loadDocument', payload);
         this.pushTabsToWeb();
@@ -464,7 +513,10 @@ class WindowController {
     }
 
     pushSettingsToWeb() {
-        this.callRenderer('receiveSettings', preferences.toDictionary(secretStore, translationService));
+        this.callRenderer(
+            'receiveSettings',
+            preferences.toDictionary(secretStore, translationService, nativeTheme.shouldUseDarkColors)
+        );
     }
 
     // ==================== IPC Action Router ====================
@@ -472,7 +524,10 @@ class WindowController {
         switch (action) {
             case 'ready': {
                 this.isWebReady = true;
-                this.callRenderer('applyPreferences', preferences.toDictionary(secretStore, translationService));
+                this.callRenderer(
+                    'applyPreferences',
+                    preferences.toDictionary(secretStore, translationService, nativeTheme.shouldUseDarkColors)
+                );
                 this.pushWorkspaceToWeb();
                 if (this.pendingLoads.length > 0) {
                     const queued = this.pendingLoads.splice(0);
@@ -491,6 +546,15 @@ class WindowController {
                     current.isWelcomePlaceholder = false;
                     if (!wasDirty) this.pushTabsToWeb();
                     else this._updateWindowTitle();
+                    this.scheduleSessionSave();
+                }
+                break;
+            }
+            case 'scrollChanged': {
+                const current = this.tabManager.activeTab;
+                if (typeof payload.scrollTop === 'number' && current) {
+                    current.scrollTop = Math.max(0, payload.scrollTop);
+                    this.scheduleSessionSave(1000);
                 }
                 break;
             }
@@ -513,6 +577,7 @@ class WindowController {
                 if (payload.id && typeof payload.toIndex === 'number') {
                     this.tabManager.reorderTab(payload.id, payload.toIndex);
                     this.pushTabsToWeb();
+                    this.scheduleSessionSave();
                 }
                 break;
             case 'nextTab':
@@ -522,8 +587,14 @@ class WindowController {
                 this.selectPreviousTab();
                 break;
             case 'themeChanged':
-                if (payload.theme) {
-                    preferences.theme = payload.theme;
+                if (typeof payload.followSystem === 'boolean') {
+                    preferences.followSystemAppearance = payload.followSystem;
+                    const resolved = preferences.effectiveTheme(nativeTheme.shouldUseDarkColors);
+                    this.applyResolvedTheme(resolved, payload.followSystem);
+                    rebuildAppMenu();
+                } else if (payload.theme) {
+                    preferences.followSystemAppearance = false;
+                    preferences.recordThemeSelection(payload.theme);
                     this.applyWindowAppearance(payload.theme);
                     rebuildAppMenu();
                 }
@@ -556,7 +627,24 @@ class WindowController {
                 break;
             }
             case 'openFile':
-                if (payload.path) this.openFile(payload.path);
+                if (payload.path) {
+                    let lineJump = null;
+                    if (typeof payload.line === 'number' && payload.line > 0) {
+                        lineJump = {
+                            line: payload.line,
+                            query: String(payload.query || ''),
+                            caseSensitive: Boolean(payload.caseSensitive),
+                            regex: Boolean(payload.regex)
+                        };
+                    }
+                    this.openFile(payload.path, null, lineJump);
+                }
+                break;
+            case 'searchWorkspace':
+                this.handleSearchWorkspace(payload);
+                break;
+            case 'saveExportedFile':
+                this.handleSaveExportedFile(payload);
                 break;
             case 'openFolderDialog':
                 this.openFolderDialog();
@@ -645,6 +733,7 @@ class WindowController {
         await this.snapshotActiveTab();
         this.tabManager.newUntitledTab('', false);
         this.pushActiveDocumentToWeb();
+        this.scheduleSessionSave();
     }
 
     async selectTab(id) {
@@ -652,6 +741,7 @@ class WindowController {
         await this.snapshotActiveTab();
         if (this.tabManager.selectTab(id)) {
             this.pushActiveDocumentToWeb({ restoreScroll: true });
+            this.scheduleSessionSave();
         }
     }
 
@@ -660,6 +750,7 @@ class WindowController {
         await this.snapshotActiveTab();
         this.tabManager.selectRelative(1);
         this.pushActiveDocumentToWeb({ restoreScroll: true });
+        this.scheduleSessionSave();
     }
 
     async selectPreviousTab() {
@@ -667,6 +758,7 @@ class WindowController {
         await this.snapshotActiveTab();
         this.tabManager.selectRelative(-1);
         this.pushActiveDocumentToWeb({ restoreScroll: true });
+        this.scheduleSessionSave();
     }
 
     closeCurrentTabOrWindow() {
@@ -697,6 +789,7 @@ class WindowController {
         } else {
             this.pushActiveDocumentToWeb({ restoreScroll: true });
         }
+        this.scheduleSessionSave();
     }
 
     async closeMultipleTabs(ids) {
@@ -714,6 +807,7 @@ class WindowController {
             this.tabManager.closeTab(id);
         }
         this.pushActiveDocumentToWeb({ restoreScroll: true });
+        this.scheduleSessionSave();
     }
 
     // ==================== Document Lifecycle ====================
@@ -739,13 +833,14 @@ class WindowController {
         else this.loadWelcomeOrEmpty();
     }
 
-    openFile(filePath, anchor = null) {
+    openFile(filePath, anchor = null, lineJump = null) {
         const run = async () => {
             await this.snapshotActiveTab();
             const existing = this.tabManager.tabForFilePath(filePath);
             if (existing) {
                 this.tabManager.selectTab(existing.id);
-                this.pushActiveDocumentToWeb({ anchor, restoreScroll: !anchor });
+                this.pushActiveDocumentToWeb({ anchor, restoreScroll: !anchor && !lineJump, lineJump });
+                this.scheduleSessionSave();
                 return;
             }
             try {
@@ -760,8 +855,9 @@ class WindowController {
                 tab.doc.startWatching(() => {
                     this._handleExternalFileChange(tabID);
                 });
-                this.pushActiveDocumentToWeb({ anchor, restoreScroll: false });
+                this.pushActiveDocumentToWeb({ anchor, restoreScroll: false, lineJump });
                 this.pushWorkspaceToWeb();
+                this.scheduleSessionSave();
             } catch (err) {
                 dialog.showErrorBox('无法打开文件', err.message || String(err));
             }
@@ -886,6 +982,7 @@ class WindowController {
             });
         }
         this.pushTabsToWeb();
+        this.scheduleSessionSave();
     }
 
     // ==================== Export PDF, Export HTML & Print ====================
@@ -899,6 +996,10 @@ class WindowController {
         });
         if (res.canceled || !res.filePath || !this.isAlive) return;
         try {
+            await this.win.webContents.executeJavaScript(
+                'window.JuiceApp ? window.JuiceApp.prepareForPrint() : true'
+            );
+            if (!this.isAlive) return;
             const pdfBuffer = await this.win.webContents.printToPDF({
                 printBackground: true,
                 margins: { marginType: 'default' }
@@ -935,9 +1036,45 @@ class WindowController {
         }
     }
 
-    printDocument() {
+    async printDocument() {
+        if (!this.isAlive) return;
+        try {
+            await this.win.webContents.executeJavaScript(
+                'window.JuiceApp ? window.JuiceApp.prepareForPrint() : true'
+            );
+        } catch {}
         if (!this.isAlive) return;
         this.win.webContents.print({ silent: false, printBackground: true });
+    }
+
+    async handleSaveExportedFile(payload) {
+        if (!this.isAlive) return;
+        const format = String(payload.format || 'svg').toLowerCase();
+        const suggestedName = String(payload.suggestedName || `diagram.${format}`);
+        const defaultPath = this.workspace.rootPath
+            ? path.join(this.workspace.rootPath, suggestedName)
+            : suggestedName;
+        const filters = format === 'png'
+            ? [{ name: 'PNG 图像', extensions: ['png'] }]
+            : [{ name: 'SVG 矢量图', extensions: ['svg'] }];
+        const res = await dialog.showSaveDialog(this.win, {
+            title: format === 'png' ? '导出为 PNG' : '导出为 SVG',
+            defaultPath,
+            filters
+        });
+        if (res.canceled || !res.filePath) return;
+        try {
+            if (format === 'png') {
+                const buf = Buffer.from(String(payload.base64 || ''), 'base64');
+                fs.writeFileSync(res.filePath, buf);
+                this.execEditorCommand('showToast', '已导出 PNG');
+            } else {
+                fs.writeFileSync(res.filePath, String(payload.content || ''), 'utf8');
+                this.execEditorCommand('showToast', '已导出 SVG');
+            }
+        } catch (err) {
+            dialog.showErrorBox('导出失败', err.message || String(err));
+        }
     }
 
     // ==================== Sidebar File Operations ====================
@@ -1106,6 +1243,9 @@ class WindowController {
         }
         if (res.response === 1) {
             tab.doc.isDirty = false;
+            if (!tab.doc.filePath) {
+                this.discardedUntitledIDs.add(tab.id);
+            }
             this.pushTabsToWeb();
             return true;
         }
@@ -1122,10 +1262,29 @@ class WindowController {
 
     // ==================== Settings & AI Service Bridge ====================
     handleSaveSettings(payload) {
-        if (payload.theme) {
-            preferences.theme = payload.theme;
-            this.applyWindowAppearance(payload.theme);
-            rebuildAppMenu();
+        if (typeof payload.followSystemAppearance === 'boolean') {
+            preferences.followSystemAppearance = payload.followSystemAppearance;
+        }
+        if (payload.preferredLightTheme) {
+            preferences.preferredLightTheme = payload.preferredLightTheme;
+        }
+        if (payload.preferredDarkTheme) {
+            preferences.preferredDarkTheme = payload.preferredDarkTheme;
+        }
+        if (payload.theme && !preferences.followSystemAppearance) {
+            preferences.recordThemeSelection(payload.theme);
+        }
+        const effectiveTheme = preferences.effectiveTheme(nativeTheme.shouldUseDarkColors);
+        this.applyWindowAppearance(effectiveTheme);
+        rebuildAppMenu();
+
+        if (typeof payload.restoreSession === 'boolean') {
+            preferences.restoreSession = payload.restoreSession;
+            if (!payload.restoreSession) {
+                this.sessionStore.clear();
+            } else {
+                this.scheduleSessionSave();
+            }
         }
         if (typeof payload.zoom === 'number') preferences.zoom = payload.zoom;
         if (payload.pageWidth) preferences.pageWidth = String(payload.pageWidth);
@@ -1172,7 +1331,10 @@ class WindowController {
         }
 
         this.pushSettingsToWeb();
-        this.callRenderer('applyPreferences', preferences.toDictionary(secretStore, translationService));
+        this.callRenderer(
+            'applyPreferences',
+            preferences.toDictionary(secretStore, translationService, nativeTheme.shouldUseDarkColors)
+        );
         this.execEditorCommand('showToast', '设置已保存');
     }
 
@@ -1294,6 +1456,131 @@ class WindowController {
             onError: (message, needApiKey) => this.callRenderer('onBilingualBatchError', { batchID, message, needApiKey })
         });
     }
+
+    // ==================== Workspace Full-Text Search ====================
+    async handleSearchWorkspace(payload) {
+        const requestId = String(payload.requestId || '');
+        const query = String(payload.query || '');
+        const caseSensitive = Boolean(payload.caseSensitive);
+        const isRegex = Boolean(payload.regex);
+
+        if (this.tabManager.activeTab && this.tabManager.activeTab.doc.filePath) {
+            await this.snapshotActiveTab();
+        }
+        if (!this.isAlive) return;
+
+        const openDirtyOverrides = {};
+        const extraOpenFiles = [];
+        for (const tab of this.tabManager.tabs) {
+            if (!tab.doc.filePath) continue;
+            extraOpenFiles.push({ name: tab.doc.title, path: tab.doc.filePath });
+            if (tab.doc.isDirty) {
+                openDirtyOverrides[normalizePathForCompare(tab.doc.filePath)] = tab.doc.content;
+            }
+        }
+
+        const res = this.workspace.searchContent(query, {
+            caseSensitive,
+            isRegex,
+            openDirtyOverrides,
+            extraOpenFiles
+        });
+        this.callRenderer('receiveWorkspaceSearchResults', {
+            requestId,
+            hasWorkspace: Boolean(this.workspace.rootPath),
+            ...res
+        });
+    }
+
+    // ==================== Session Persistence & Draft Recovery ====================
+    scheduleSessionSave(delayMs = 800) {
+        if (!preferences.restoreSession) return;
+        clearTimeout(this._sessionSaveTimer);
+        this._sessionSaveTimer = setTimeout(() => {
+            this.saveSessionNow();
+        }, delayMs);
+    }
+
+    saveSessionNow() {
+        clearTimeout(this._sessionSaveTimer);
+        this._sessionSaveTimer = null;
+        if (!preferences.restoreSession) {
+            this.sessionStore.clear();
+            return;
+        }
+        const snapshot = SessionStore.buildSnapshot(this.tabManager, this.discardedUntitledIDs);
+        this.sessionStore.save(snapshot);
+    }
+
+    restoreSessionOrFallback(additionalFilePath = null) {
+        const run = () => {
+            let restoredDraft = false;
+            let targetActiveTabID = null;
+            const snapshot = this.sessionStore.load();
+
+            if (snapshot && Array.isArray(snapshot.tabs) && snapshot.tabs.length > 0) {
+                snapshot.tabs.forEach((entry, idx) => {
+                    if (entry && entry.path) {
+                        if (!fs.existsSync(entry.path)) return;
+                        try {
+                            const loadedDoc = new DocumentModel();
+                            loadedDoc.load(entry.path);
+                            if (entry.dirty && typeof entry.draftContent === 'string') {
+                                loadedDoc.content = entry.draftContent;
+                                loadedDoc.isDirty = true;
+                                restoredDraft = true;
+                            }
+                            const { tab } = this.tabManager.openFileTab(entry.path, loadedDoc);
+                            tab.scrollTop = Number(entry.scrollTop) || 0;
+                            const tabID = tab.id;
+                            tab.doc.startWatching(() => {
+                                this._handleExternalFileChange(tabID);
+                            });
+                            if (idx === snapshot.activeIndex) {
+                                targetActiveTabID = tab.id;
+                            }
+                        } catch {}
+                    } else if (entry && entry.dirty && typeof entry.draftContent === 'string') {
+                        const tab = this.tabManager.newUntitledTab(entry.draftContent, false);
+                        tab.doc.isDirty = true;
+                        tab.scrollTop = Number(entry.scrollTop) || 0;
+                        restoredDraft = true;
+                        if (idx === snapshot.activeIndex) {
+                            targetActiveTabID = tab.id;
+                        }
+                    }
+                });
+            }
+
+            if (targetActiveTabID) {
+                this.tabManager.selectTab(targetActiveTabID);
+            }
+
+            if (additionalFilePath) {
+                this.openFile(additionalFilePath);
+                if (restoredDraft) {
+                    this.execEditorCommand('showToast', '已自动恢复上次未保存的草稿');
+                }
+                return;
+            }
+
+            if (this.tabManager.tabs.length === 0) {
+                this.loadWelcomeOrEmpty();
+            } else {
+                if (!this.workspace.rootPath && this.tabManager.activeTab && this.tabManager.activeTab.doc.filePath) {
+                    this.workspace.setRoot(path.dirname(this.tabManager.activeTab.doc.filePath));
+                    this.pushWorkspaceToWeb();
+                }
+                this.pushActiveDocumentToWeb({ restoreScroll: true });
+                if (restoredDraft) {
+                    this.execEditorCommand('showToast', '已自动恢复上次未保存的草稿');
+                }
+            }
+        };
+
+        if (this.isWebReady) run();
+        else this.pendingLoads.push(run);
+    }
 }
 
 function createWindow(opts = {}) {
@@ -1379,6 +1666,15 @@ if (!gotLock) {
         });
 
         rebuildAppMenu();
+
+        nativeTheme.on('updated', () => {
+            if (!preferences.followSystemAppearance) return;
+            const resolved = preferences.effectiveTheme(nativeTheme.shouldUseDarkColors);
+            rebuildAppMenu();
+            for (const c of controllers) {
+                c.applyResolvedTheme(resolved, true);
+            }
+        });
 
         const cliPaths = extractCliPaths(process.argv, process.cwd());
         if (cliPaths.length > 0) {

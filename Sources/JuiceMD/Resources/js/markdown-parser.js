@@ -42,6 +42,12 @@
             return count === 0 ? base : `${base}-${count}`;
         }
 
+        function pushBlock(blk, startIdx, endIdxExclusive) {
+            blk.startLine = startIdx + 1;
+            blk.endLine = Math.max(startIdx + 1, endIdxExclusive);
+            blocks.push(blk);
+        }
+
         // 1. YAML Front Matter (only at very start)
         if (n >= 3 && lines[0].trim() === '---') {
             let endIdx = -1;
@@ -54,7 +60,7 @@
             if (endIdx !== -1) {
                 const content = lines.slice(1, endIdx).join('\n');
                 const raw = lines.slice(0, endIdx + 1).join('\n');
-                blocks.push({ type: 'yaml', content, raw });
+                pushBlock({ type: 'yaml', content, raw }, 0, endIdx + 1);
                 i = endIdx + 1;
             }
         }
@@ -114,7 +120,7 @@
 
             // [TOC]
             if (/^\[TOC\]$/i.test(line.trim())) {
-                blocks.push({ type: 'toc', raw: line.trim() });
+                pushBlock({ type: 'toc', raw: line.trim() }, i, i + 1);
                 i++;
                 continue;
             }
@@ -137,13 +143,13 @@
                     codeLines.push(lines[i]);
                     i++;
                 }
-                blocks.push({
+                pushBlock({
                     type: 'code',
                     lang,
                     code: codeLines.join('\n'),
                     fence: fenceMatch[2],
                     raw: lines.slice(start, i).join('\n')
-                });
+                }, start, i);
                 continue;
             }
 
@@ -153,7 +159,7 @@
                 const trimmed = line.trim();
                 if (trimmed.length > 4 && trimmed.endsWith('$$')) {
                     const tex = trimmed.slice(2, -2).trim();
-                    blocks.push({ type: 'math', tex, raw: line });
+                    pushBlock({ type: 'math', tex, raw: line }, start, i + 1);
                     i++;
                     continue;
                 }
@@ -171,11 +177,11 @@
                     mathLines.push(lines[i]);
                     i++;
                 }
-                blocks.push({
+                pushBlock({
                     type: 'math',
                     tex: mathLines.join('\n'),
                     raw: lines.slice(start, i).join('\n')
-                });
+                }, start, i);
                 continue;
             }
 
@@ -184,20 +190,20 @@
             if (hMatch) {
                 const level = hMatch[1].length;
                 const text = (hMatch[2] || '').trim();
-                blocks.push({
+                pushBlock({
                     type: 'heading',
                     level,
                     text,
                     id: nextSlug(text),
                     raw: line
-                });
+                }, i, i + 1);
                 i++;
                 continue;
             }
 
             // Horizontal Rule
             if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
-                blocks.push({ type: 'hr', raw: line.trim() });
+                pushBlock({ type: 'hr', raw: line.trim() }, i, i + 1);
                 i++;
                 continue;
             }
@@ -221,13 +227,13 @@
                     rows.push(row.slice(0, headers.length));
                     i++;
                 }
-                blocks.push({
+                pushBlock({
                     type: 'table',
                     headers,
                     alignments,
                     rows,
                     raw: lines.slice(start, i).join('\n')
-                });
+                }, start, i);
                 continue;
             }
 
@@ -247,12 +253,12 @@
                     calloutType = alertMatch[1].toLowerCase();
                     contentLines = quoteLines.slice(1);
                 }
-                blocks.push({
+                pushBlock({
                     type: 'blockquote',
                     calloutType,
                     content: contentLines.join('\n'),
                     raw: lines.slice(start, i).join('\n')
-                });
+                }, start, i);
                 continue;
             }
 
@@ -276,11 +282,11 @@
                         break;
                     }
                 }
-                blocks.push({
+                pushBlock({
                     type: 'list',
                     lines: listLines,
                     raw: lines.slice(start, i).join('\n')
-                });
+                }, start, i);
                 continue;
             }
 
@@ -294,25 +300,25 @@
                     content.push(lines[i].trim());
                     i++;
                 }
-                blocks.push({
+                pushBlock({
                     type: 'footnote',
                     id: fnMatch[1],
                     content: content.join(' '),
                     raw: lines.slice(start, i).join('\n')
-                });
+                }, start, i);
                 continue;
             }
 
             // Link reference definition: [id]: url "optional title"
             const refDefMatch = line.match(/^\s*\[([^\]]+)\]:\s*<?([^\s>]+)>?(?:\s+["'(]([^"')]+)["')])?\s*$/);
             if (refDefMatch && !refDefMatch[1].startsWith('^')) {
-                blocks.push({
+                pushBlock({
                     type: 'linkref',
                     id: refDefMatch[1].trim().toLowerCase(),
                     url: refDefMatch[2].trim(),
                     title: refDefMatch[3] || '',
                     raw: line
-                });
+                }, i, i + 1);
                 i++;
                 continue;
             }
@@ -326,11 +332,11 @@
                     htmlLines.push(lines[i]);
                     i++;
                 }
-                blocks.push({
+                pushBlock({
                     type: 'html',
                     html: htmlLines.join('\n'),
                     raw: lines.slice(start, i).join('\n')
-                });
+                }, start, i);
                 continue;
             }
 
@@ -340,25 +346,25 @@
             i++;
             if (i < n && /^={2,}\s*$/.test(lines[i])) {
                 const text = line.trim();
-                blocks.push({
+                pushBlock({
                     type: 'heading',
                     level: 1,
                     text,
                     id: nextSlug(text),
                     raw: lines[start] + '\n' + lines[i]
-                });
+                }, start, i + 1);
                 i++;
                 continue;
             }
             if (i < n && /^-{2,}\s*$/.test(lines[i]) && !line.includes('|')) {
                 const text = line.trim();
-                blocks.push({
+                pushBlock({
                     type: 'heading',
                     level: 2,
                     text,
                     id: nextSlug(text),
                     raw: lines[start] + '\n' + lines[i]
-                });
+                }, start, i + 1);
                 i++;
                 continue;
             }
@@ -366,11 +372,11 @@
                 paraLines.push(lines[i]);
                 i++;
             }
-            blocks.push({
+            pushBlock({
                 type: 'paragraph',
                 text: paraLines.join('\n'),
                 raw: lines.slice(start, i).join('\n')
-            });
+            }, start, i);
         }
 
         return blocks;
@@ -645,7 +651,15 @@
                 if (lang === 'mermaid' && global.CarbonMermaid) {
                     const svg = global.CarbonMermaid.render(block.code);
                     if (svg) {
-                        return `<div class="md-diagram-block"><div class="md-diagram-badge">mermaid</div><div class="md-diagram-canvas">${svg}</div></div>`;
+                        return `<div class="md-diagram-block" data-diagram-index="${blockIndex}">` +
+                            `<div class="md-diagram-header">` +
+                            `<span class="md-diagram-badge">mermaid</span>` +
+                            `<div class="md-diagram-actions">` +
+                            `<button type="button" class="md-diagram-btn" data-diagram-act="zoom" data-diagram-block="${blockIndex}" title="放大查看图表">放大</button>` +
+                            `<button type="button" class="md-diagram-btn" data-diagram-act="copy-svg" data-diagram-block="${blockIndex}" title="复制 SVG">复制 SVG</button>` +
+                            `</div></div>` +
+                            `<div class="md-diagram-canvas">${svg}</div>` +
+                            `</div>`;
                     }
                 }
                 const highlighted = global.CarbonHighlight

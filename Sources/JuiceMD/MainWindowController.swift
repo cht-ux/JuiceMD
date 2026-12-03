@@ -8,9 +8,13 @@ import WebKit
 final class MainWindowController: NSWindowController, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate {
     let tabManager = TabManager()
     let workspace = WorkspaceModel()
+    let sessionStore = SessionStore()
     private var webView: JuiceWebView!
     private var isWebReady = false
     private var pendingLoads: [() -> Void] = []
+    private var sessionSaveWorkItem: DispatchWorkItem?
+    private var discardedUntitledIDs = Set<String>()
+    private var pdfExportCompletion: ((Bool) -> Void)?
 
     static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "tiff", "avif", "heic"]
 
@@ -35,7 +39,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         window.delegate = self
 
         setupWebView()
-        applyWindowAppearance(for: Preferences.shared.theme)
+        let effectiveTheme = Preferences.shared.effectiveTheme(systemIsDark: AppDelegate.isSystemDarkMode)
+        applyWindowAppearance(for: effectiveTheme)
 
         if let folder = initialFolderURL {
             workspace.setRoot(folder)
@@ -46,7 +51,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             workspace.setRoot(URL(fileURLWithPath: last))
         }
 
-        if let file = initialFileURL {
+        if initialFolderURL == nil, Preferences.shared.restoreSession {
+            restoreSessionOrFallback(additionalFileURL: initialFileURL)
+        } else if let file = initialFileURL {
             openFile(at: file)
         } else {
             loadWelcomeOrEmpty()
@@ -62,6 +69,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         config.setURLSchemeHandler(LocalAssetSchemeHandler(), forURLScheme: LocalAssetSchemeHandler.scheme)
         config.userContentController.add(WeakScriptMessageProxy(self), name: "juicemd")
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        config.preferences.shouldPrintBackgrounds = true
 
         let view = JuiceWebView(frame: window!.contentView!.bounds, configuration: config)
         view.autoresizingMask = [.width, .height]
@@ -94,6 +102,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
                 ? NSColor(red: 0.953, green: 0.949, blue: 0.933, alpha: 1)
                 : NSColor.white
         }
+    }
+
+    func applyResolvedTheme(_ theme: String, followSystem: Bool) {
+        applyWindowAppearance(for: theme)
+        callJS("window.JuiceApp && window.JuiceApp.applySystemTheme(\(jsonString(["theme": theme, "followSystem": followSystem])));")
     }
 
     // MARK: - JS Bridge Calls
@@ -136,7 +149,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         callJS("window.JuiceApp && window.JuiceApp.setTabs(\(tabsJSON));")
     }
 
-    private func pushActiveDocumentToWeb(anchor: String? = nil, restoreScroll: Bool = false) {
+    private func pushActiveDocumentToWeb(
+        anchor: String? = nil,
+        restoreScroll: Bool = false,
+        lineJump: [String: Any]? = nil
+    ) {
         TranslationService.shared.cancelAllBilingualTranslations()
         let tab = activeTab
         var payload: [String: Any] = [
@@ -150,6 +167,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         ]
         if let anchor, !anchor.isEmpty {
             payload["anchor"] = anchor
+        }
+        if let lineJump {
+            payload["lineJump"] = lineJump
         }
         window?.title = tab.doc.title
         window?.isDocumentEdited = tabManager.hasDirtyTabs
@@ -223,6 +243,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
                 if !wasDirty {
                     pushTabsToWeb()
                 }
+                scheduleSessionSave()
+            }
+
+        case "scrollChanged":
+            if let scrollTop = payload["scrollTop"] as? Double, let current = tabManager.activeTab {
+                current.scrollTop = max(0, scrollTop)
+                scheduleSessionSave(delay: 1.0)
             }
 
         case "selectTab":
@@ -252,6 +279,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             if let id = payload["id"] as? String, let toIndex = payload["toIndex"] as? Int {
                 tabManager.reorderTab(fromID: id, toIndex: toIndex)
                 pushTabsToWeb()
+                scheduleSessionSave()
             }
 
         case "nextTab":
@@ -261,10 +289,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             selectPreviousTab()
 
         case "themeChanged":
-            if let theme = payload["theme"] as? String {
-                Preferences.shared.theme = theme
+            if let follow = payload["followSystem"] as? Bool {
+                Preferences.shared.followSystemAppearance = follow
+                let resolved = Preferences.shared.effectiveTheme(systemIsDark: AppDelegate.isSystemDarkMode)
+                applyResolvedTheme(resolved, followSystem: follow)
+                MenuBuilder.updateThemeCheckmarks(activeTheme: resolved, followSystem: follow)
+            } else if let theme = payload["theme"] as? String {
+                Preferences.shared.followSystemAppearance = false
+                Preferences.shared.recordThemeSelection(theme)
                 applyWindowAppearance(for: theme)
-                MenuBuilder.updateThemeCheckmarks(activeTheme: theme)
+                MenuBuilder.updateThemeCheckmarks(activeTheme: theme, followSystem: false)
             }
 
         case "zoomChanged":
@@ -297,8 +331,23 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
 
         case "openFile":
             if let path = payload["path"] as? String {
-                openFile(at: URL(fileURLWithPath: path))
+                var jump: [String: Any]?
+                if let line = payload["line"] as? Int, line > 0 {
+                    jump = [
+                        "line": line,
+                        "query": (payload["query"] as? String) ?? "",
+                        "caseSensitive": (payload["caseSensitive"] as? Bool) ?? false,
+                        "regex": (payload["regex"] as? Bool) ?? false
+                    ]
+                }
+                openFile(at: URL(fileURLWithPath: path), anchor: nil, lineJump: jump)
             }
+
+        case "searchWorkspace":
+            handleSearchWorkspace(payload)
+
+        case "saveExportedFile":
+            handleSaveExportedFile(payload)
 
         case "openFolderDialog":
             openFolderDialog()
@@ -417,6 +466,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             guard let self else { return }
             _ = self.tabManager.newUntitledTab(content: "", isWelcomePlaceholder: false)
             self.pushActiveDocumentToWeb()
+            self.scheduleSessionSave()
         }
     }
 
@@ -426,6 +476,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             guard let self else { return }
             if self.tabManager.selectTab(id: id) != nil {
                 self.pushActiveDocumentToWeb(restoreScroll: true)
+                self.scheduleSessionSave()
             }
         }
     }
@@ -436,6 +487,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             guard let self else { return }
             _ = self.tabManager.selectRelative(offset: 1)
             self.pushActiveDocumentToWeb(restoreScroll: true)
+            self.scheduleSessionSave()
         }
     }
 
@@ -445,6 +497,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             guard let self else { return }
             _ = self.tabManager.selectRelative(offset: -1)
             self.pushActiveDocumentToWeb(restoreScroll: true)
+            self.scheduleSessionSave()
         }
     }
 
@@ -471,6 +524,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             } else {
                 self.pushActiveDocumentToWeb(restoreScroll: true)
             }
+            self.scheduleSessionSave()
         }
 
         if target.doc.isDirty {
@@ -488,6 +542,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         func step() {
             guard !remaining.isEmpty else {
                 pushActiveDocumentToWeb(restoreScroll: true)
+                scheduleSessionSave()
                 return
             }
             let id = remaining.removeFirst()
@@ -538,14 +593,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         }
     }
 
-    func openFile(at url: URL, anchor: String? = nil) {
+    func openFile(at url: URL, anchor: String? = nil, lineJump: [String: Any]? = nil) {
         let run: () -> Void = { [weak self] in
             guard let self else { return }
             self.snapshotActiveTab { [weak self] in
                 guard let self else { return }
                 if let existing = self.tabManager.tab(forFileURL: url) {
                     _ = self.tabManager.selectTab(id: existing.id)
-                    self.pushActiveDocumentToWeb(anchor: anchor, restoreScroll: anchor == nil)
+                    self.pushActiveDocumentToWeb(anchor: anchor, restoreScroll: anchor == nil && lineJump == nil, lineJump: lineJump)
+                    self.scheduleSessionSave()
                     return
                 }
                 do {
@@ -560,8 +616,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
                     tab.doc.startWatching { [weak self] in
                         self?.handleExternalFileChange(forTabID: tabID)
                     }
-                    self.pushActiveDocumentToWeb(anchor: anchor, restoreScroll: false)
+                    self.pushActiveDocumentToWeb(anchor: anchor, restoreScroll: false, lineJump: lineJump)
                     self.pushWorkspaceToWeb()
+                    self.scheduleSessionSave()
                 } catch {
                     self.showAlert(title: "无法打开文件", message: error.localizedDescription)
                 }
@@ -692,6 +749,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             callJS("window.JuiceApp && window.JuiceApp.markSaved(\(jsonString(payload)));")
         }
         pushTabsToWeb()
+        scheduleSessionSave()
     }
 
     // MARK: - Export PDF, Export HTML & Print
@@ -701,24 +759,40 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         panel.nameFieldStringValue = "\(stem).pdf"
         panel.allowedContentTypes = [.pdf]
         panel.beginSheetModal(for: window!) { [weak self] resp in
-            guard let self, resp == .OK, let dest = panel.url else { return }
-            let config = WKPDFConfiguration()
-            self.webView.createPDF(configuration: config) { result in
-                DispatchQueue.main.async {
-                    switch result {
-                    case .success(let data):
-                        do {
-                            try data.write(to: dest, options: .atomic)
-                            self.execEditorCommand("showToast", arg: "已导出 PDF")
-                        } catch {
-                            self.showAlert(title: "导出 PDF 失败", message: error.localizedDescription)
-                        }
-                    case .failure(let error):
-                        self.showAlert(title: "导出 PDF 失败", message: error.localizedDescription)
+            guard let self, resp == .OK, let dest = panel.url, self.window != nil else { return }
+            self.webView.evaluateJavaScript("window.JuiceApp ? window.JuiceApp.prepareForPrint() : true") { [weak self] _, _ in
+                guard let self, let win = self.window else { return }
+                let dict = NSMutableDictionary(dictionary: NSPrintInfo.shared.dictionary())
+                dict[NSPrintInfo.AttributeKey.jobDisposition] = NSPrintInfo.JobDisposition.save
+                dict[NSPrintInfo.AttributeKey.jobSavingURL] = dest
+                let printInfo = NSPrintInfo(dictionary: (dict as? [NSPrintInfo.AttributeKey: Any]) ?? [:])
+                printInfo.topMargin = 36
+                printInfo.bottomMargin = 36
+                printInfo.leftMargin = 36
+                printInfo.rightMargin = 36
+                printInfo.isHorizontallyCentered = false
+                printInfo.isVerticallyCentered = false
+
+                self.pdfExportCompletion = { [weak self] success in
+                    guard let self else { return }
+                    if success {
+                        self.execEditorCommand("showToast", arg: "已导出 PDF")
+                    } else {
+                        self.showAlert(title: "导出 PDF 失败", message: "无法生成分页 PDF 文件，请检查目标路径写入权限。")
                     }
                 }
+                let op = self.webView.printOperation(with: printInfo)
+                op.showsPrintPanel = false
+                op.showsProgressPanel = false
+                op.runModal(for: win, delegate: self, didRun: #selector(self.pdfPrintOperationDidRun(_:success:contextInfo:)), contextInfo: nil)
             }
         }
+    }
+
+    @objc private func pdfPrintOperationDidRun(_ op: NSPrintOperation, success: Bool, contextInfo: UnsafeMutableRawPointer?) {
+        let cb = pdfExportCompletion
+        pdfExportCompletion = nil
+        cb?(success)
     }
 
     func exportHTML() {
@@ -741,15 +815,51 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
     }
 
     func printDocument() {
-        let printInfo = NSPrintInfo.shared
-        printInfo.topMargin = 36
-        printInfo.bottomMargin = 36
-        printInfo.leftMargin = 36
-        printInfo.rightMargin = 36
-        let op = webView.printOperation(with: printInfo)
-        op.showsPrintPanel = true
-        op.showsProgressPanel = true
-        op.runModal(for: window!, delegate: nil, didRun: nil, contextInfo: nil)
+        webView.evaluateJavaScript("window.JuiceApp ? window.JuiceApp.prepareForPrint() : true") { [weak self] _, _ in
+            guard let self, let win = self.window else { return }
+            let printInfo = NSPrintInfo.shared
+            printInfo.topMargin = 36
+            printInfo.bottomMargin = 36
+            printInfo.leftMargin = 36
+            printInfo.rightMargin = 36
+            let op = self.webView.printOperation(with: printInfo)
+            op.showsPrintPanel = true
+            op.showsProgressPanel = true
+            op.runModal(for: win, delegate: nil, didRun: nil, contextInfo: nil)
+        }
+    }
+
+    private func handleSaveExportedFile(_ payload: [String: Any]) {
+        guard let format = (payload["format"] as? String)?.lowercased(),
+              let win = window else { return }
+        let suggestedName = (payload["suggestedName"] as? String) ?? "diagram.\(format)"
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = suggestedName
+        if format == "svg" {
+            panel.allowedContentTypes = [UTType.svg]
+        } else if format == "png" {
+            panel.allowedContentTypes = [UTType.png]
+        }
+        panel.beginSheetModal(for: win) { [weak self] resp in
+            guard let self, resp == .OK, let dest = panel.url else { return }
+            do {
+                if format == "png" {
+                    let b64 = (payload["base64"] as? String) ?? ""
+                    guard let data = Data(base64Encoded: b64) else {
+                        self.showAlert(title: "导出失败", message: "PNG 图像编码无效")
+                        return
+                    }
+                    try data.write(to: dest, options: .atomic)
+                    self.execEditorCommand("showToast", arg: "已导出 PNG")
+                } else {
+                    let content = (payload["content"] as? String) ?? ""
+                    try content.write(to: dest, atomically: true, encoding: .utf8)
+                    self.execEditorCommand("showToast", arg: "已导出 SVG")
+                }
+            } catch {
+                self.showAlert(title: "导出失败", message: error.localizedDescription)
+            }
+        }
     }
 
     // MARK: - Sidebar File Operations
@@ -907,6 +1017,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
                 }
             case .alertSecondButtonReturn:
                 tab.doc.isDirty = false
+                if tab.doc.fileURL == nil {
+                    self?.discardedUntitledIDs.insert(tab.id)
+                }
                 self?.pushTabsToWeb()
                 completion(true)
             default:
@@ -941,10 +1054,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard !tabManager.dirtyTabs.isEmpty else { return true }
-        confirmCloseAllDirtyTabs { [weak self] proceed in
-            if proceed {
-                self?.window?.close()
+        guard !tabManager.dirtyTabs.isEmpty else {
+            saveSessionNow()
+            return true
+        }
+        snapshotActiveTab { [weak self] in
+            guard let self else { return }
+            self.confirmCloseAllDirtyTabs { [weak self] proceed in
+                guard let self else { return }
+                if proceed {
+                    self.saveSessionNow()
+                    self.window?.close()
+                }
             }
         }
         return false
@@ -983,10 +1104,31 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
 
     private func handleSaveSettings(_ payload: [String: Any]) {
         let prefs = Preferences.shared
+        if let followSystem = payload["followSystemAppearance"] as? Bool {
+            prefs.followSystemAppearance = followSystem
+        }
+        if let lightTheme = payload["preferredLightTheme"] as? String {
+            prefs.preferredLightTheme = lightTheme
+        }
+        if let darkTheme = payload["preferredDarkTheme"] as? String {
+            prefs.preferredDarkTheme = darkTheme
+        }
         if let theme = payload["theme"] as? String {
-            prefs.theme = theme
-            applyWindowAppearance(for: theme)
-            MenuBuilder.updateThemeCheckmarks(activeTheme: theme)
+            if !prefs.followSystemAppearance {
+                prefs.recordThemeSelection(theme)
+            }
+        }
+        let effective = prefs.effectiveTheme(systemIsDark: AppDelegate.isSystemDarkMode)
+        applyWindowAppearance(for: effective)
+        MenuBuilder.updateThemeCheckmarks(activeTheme: effective, followSystem: prefs.followSystemAppearance)
+
+        if let restoreSession = payload["restoreSession"] as? Bool {
+            prefs.restoreSession = restoreSession
+            if !restoreSession {
+                sessionStore.clear()
+            } else {
+                scheduleSessionSave()
+            }
         }
         if let zoom = payload["zoom"] as? Double {
             prefs.zoom = zoom
@@ -1244,5 +1386,172 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
                 self.callJS("window.JuiceApp && window.JuiceApp.onBilingualBatchError(\(msg));")
             }
         )
+    }
+
+    // MARK: - Workspace Full-Text Search
+    private func handleSearchWorkspace(_ payload: [String: Any]) {
+        let requestId = (payload["requestId"] as? String) ?? ""
+        let query = (payload["query"] as? String) ?? ""
+        let caseSensitive = (payload["caseSensitive"] as? Bool) ?? false
+        let isRegex = (payload["regex"] as? Bool) ?? false
+
+        var overrides: [String: String] = [:]
+        var extraFiles: [(name: String, path: String)] = []
+        for tab in tabManager.tabs {
+            guard let url = tab.doc.fileURL else { continue }
+            extraFiles.append((name: tab.doc.title, path: url.path))
+            if tab.doc.isDirty {
+                overrides[url.standardizedFileURL.path] = tab.doc.content
+            }
+        }
+
+        let rootURL = workspace.rootURL
+        let finishSearch: () -> Void = { [weak self] in
+            guard let self else { return }
+            if let current = self.tabManager.activeTab, let url = current.doc.fileURL, current.doc.isDirty {
+                overrides[url.standardizedFileURL.path] = current.doc.content
+            }
+            let overridesSnapshot = overrides
+            let extraFilesSnapshot = extraFiles
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                let tempWS = WorkspaceModel(rootURL: rootURL)
+                let res = tempWS.searchContent(
+                    query: query,
+                    caseSensitive: caseSensitive,
+                    isRegex: isRegex,
+                    openDirtyOverrides: overridesSnapshot,
+                    extraOpenFiles: extraFilesSnapshot
+                )
+                let resultsPayload: [[String: Any]] = res.results.map { f in
+                    [
+                        "name": f.name,
+                        "path": f.path,
+                        "relativePath": f.relativePath,
+                        "matches": f.matches.map { m in
+                            [
+                                "line": m.line,
+                                "preview": m.preview,
+                                "matchStart": m.matchStart,
+                                "matchLength": m.matchLength
+                            ]
+                        }
+                    ]
+                }
+                let dict: [String: Any] = [
+                    "requestId": requestId,
+                    "query": res.query,
+                    "totalMatches": res.totalMatches,
+                    "totalFiles": res.totalFiles,
+                    "truncated": res.truncated,
+                    "error": res.error ?? NSNull(),
+                    "hasWorkspace": rootURL != nil,
+                    "results": resultsPayload
+                ]
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.callJS("window.JuiceApp && window.JuiceApp.receiveWorkspaceSearchResults(\(self.jsonString(dict)));")
+                }
+            }
+        }
+
+        if let current = tabManager.activeTab, current.doc.fileURL != nil {
+            snapshotActiveTab {
+                finishSearch()
+            }
+        } else {
+            finishSearch()
+        }
+    }
+
+    // MARK: - Session Persistence & Draft Recovery
+    func scheduleSessionSave(delay: TimeInterval = 0.8) {
+        guard Preferences.shared.restoreSession else { return }
+        sessionSaveWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.saveSessionNow()
+        }
+        sessionSaveWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    func saveSessionNow() {
+        sessionSaveWorkItem?.cancel()
+        sessionSaveWorkItem = nil
+        guard Preferences.shared.restoreSession else {
+            sessionStore.clear()
+            return
+        }
+        let snapshot = SessionStore.buildSnapshot(from: tabManager, discardedUntitledIDs: discardedUntitledIDs)
+        sessionStore.save(snapshot)
+    }
+
+    private func restoreSessionOrFallback(additionalFileURL: URL?) {
+        let action: () -> Void = { [weak self] in
+            guard let self else { return }
+            var restoredDraft = false
+            var targetActiveTabID: String?
+
+            if let snapshot = self.sessionStore.load(), !snapshot.tabs.isEmpty {
+                for (idx, entry) in snapshot.tabs.enumerated() {
+                    if let filePath = entry.path {
+                        let url = URL(fileURLWithPath: filePath)
+                        guard FileManager.default.fileExists(atPath: url.path) else { continue }
+                        do {
+                            let loadedDoc = DocumentModel()
+                            _ = try loadedDoc.load(from: url)
+                            if entry.dirty, let draft = entry.draftContent {
+                                loadedDoc.content = draft
+                                loadedDoc.isDirty = true
+                                restoredDraft = true
+                            }
+                            let (tab, _) = self.tabManager.openFileTab(url: url, loadedDoc: loadedDoc)
+                            tab.scrollTop = entry.scrollTop
+                            let tabID = tab.id
+                            tab.doc.startWatching { [weak self] in
+                                self?.handleExternalFileChange(forTabID: tabID)
+                            }
+                            if idx == snapshot.activeIndex {
+                                targetActiveTabID = tab.id
+                            }
+                        } catch {}
+                    } else if entry.dirty, let draft = entry.draftContent {
+                        let tab = self.tabManager.newUntitledTab(content: draft, isWelcomePlaceholder: false)
+                        tab.doc.isDirty = true
+                        tab.scrollTop = entry.scrollTop
+                        restoredDraft = true
+                        if idx == snapshot.activeIndex {
+                            targetActiveTabID = tab.id
+                        }
+                    }
+                }
+            }
+
+            if let targetID = targetActiveTabID {
+                _ = self.tabManager.selectTab(id: targetID)
+            }
+
+            if let extraURL = additionalFileURL {
+                self.openFile(at: extraURL)
+                if restoredDraft {
+                    self.execEditorCommand("showToast", arg: "已自动恢复上次未保存的草稿")
+                }
+                return
+            }
+
+            if self.tabManager.tabs.isEmpty {
+                self.loadWelcomeOrEmpty()
+            } else {
+                if self.workspace.rootURL == nil, let firstFile = self.tabManager.activeTab?.doc.fileURL {
+                    self.workspace.setRoot(firstFile.deletingLastPathComponent())
+                    self.pushWorkspaceToWeb()
+                }
+                self.pushActiveDocumentToWeb(restoreScroll: true)
+                if restoredDraft {
+                    self.execEditorCommand("showToast", arg: "已自动恢复上次未保存的草稿")
+                }
+            }
+        }
+
+        if isWebReady { action() } else { pendingLoads.append(action) }
     }
 }

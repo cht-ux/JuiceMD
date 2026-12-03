@@ -22,7 +22,7 @@ public final class DocumentModel {
         self.content = content
     }
 
-    public func load(from url: URL) throws -> String {
+    public static func readText(from url: URL) throws -> String {
         let data = try Data(contentsOf: url)
         var text = String(data: data, encoding: .utf8)
             ?? String(data: data, encoding: .utf16)
@@ -31,6 +31,11 @@ public final class DocumentModel {
         if text.hasPrefix("\u{FEFF}") {
             text.removeFirst()
         }
+        return text
+    }
+
+    public func load(from url: URL) throws -> String {
+        let text = try Self.readText(from: url)
         self.fileURL = url
         self.content = text
         self.isDirty = false

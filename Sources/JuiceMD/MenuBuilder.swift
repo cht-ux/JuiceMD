@@ -3,10 +3,12 @@ import AppKit
 @MainActor
 enum MenuBuilder {
     private static var themeMenuItems: [String: NSMenuItem] = [:]
+    private static var followSystemThemeItem: NSMenuItem?
 
     static func buildMainMenu(target: AppDelegate) -> NSMenu {
         let mainMenu = NSMenu()
         themeMenuItems.removeAll()
+        followSystemThemeItem = nil
 
         // 1. JuiceMD App Menu
         let appMenuItem = NSMenuItem()
@@ -70,6 +72,7 @@ enum MenuBuilder {
         editMenu.addItem(.separator())
         addItem(editMenu, "查找...", #selector(AppDelegate.findInDoc(_:)), "f", [.command], target)
         addItem(editMenu, "查找并替换...", #selector(AppDelegate.replaceInDoc(_:)), "f", [.command, .option], target)
+        addItem(editMenu, "在文件夹中搜索...", #selector(AppDelegate.searchInWorkspace(_:)), "f", [.command, .shift], target)
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
 
@@ -118,6 +121,7 @@ enum MenuBuilder {
         addItem(viewMenu, "显示/隐藏侧边栏", #selector(AppDelegate.toggleSidebar(_:)), "l", [.command, .shift], target)
         addItem(viewMenu, "文件树面板", #selector(AppDelegate.showFilesPane(_:)), "", [], target)
         addItem(viewMenu, "大纲面板", #selector(AppDelegate.showOutlinePane(_:)), "", [], target)
+        addItem(viewMenu, "全局搜索面板", #selector(AppDelegate.showSearchPane(_:)), "", [], target)
         viewMenu.addItem(.separator())
         addItem(viewMenu, "源代码模式", #selector(AppDelegate.toggleSourceMode(_:)), "/", [.command], target)
         addItem(viewMenu, "只读阅读模式", #selector(AppDelegate.toggleReadOnly(_:)), "r", [.command, .shift], target)
@@ -147,6 +151,9 @@ enum MenuBuilder {
         // 7. Themes Menu (Typora Signature)
         let themesMenuItem = NSMenuItem()
         let themesMenu = NSMenu(title: "主题")
+        let followItem = addItem(themesMenu, "跟随系统深浅色", #selector(AppDelegate.toggleFollowSystemAppearance(_:)), "", [], target)
+        followSystemThemeItem = followItem
+        themesMenu.addItem(.separator())
         let themeDefs: [(String, String)] = [
             ("github", "GitHub (默认浅色)"),
             ("newsprint", "Newsprint (暖纸衬线)"),
@@ -160,7 +167,8 @@ enum MenuBuilder {
             item.representedObject = id
             themeMenuItems[id] = item
         }
-        updateThemeCheckmarks(activeTheme: Preferences.shared.theme)
+        let initialTheme = Preferences.shared.effectiveTheme(systemIsDark: AppDelegate.isSystemDarkMode)
+        updateThemeCheckmarks(activeTheme: initialTheme, followSystem: Preferences.shared.followSystemAppearance)
         themesMenuItem.submenu = themesMenu
         mainMenu.addItem(themesMenuItem)
 
@@ -189,7 +197,8 @@ enum MenuBuilder {
         return mainMenu
     }
 
-    static func updateThemeCheckmarks(activeTheme: String) {
+    static func updateThemeCheckmarks(activeTheme: String, followSystem: Bool = Preferences.shared.followSystemAppearance) {
+        followSystemThemeItem?.state = followSystem ? .on : .off
         for (id, item) in themeMenuItems {
             item.state = (id == activeTheme) ? .on : .off
         }

@@ -30,9 +30,8 @@ class DocumentModel {
         return this.filePath ? path.dirname(this.filePath) : '';
     }
 
-    load(filePath) {
-        const target = path.resolve(filePath);
-        const buf = fs.readFileSync(target);
+    static decodeBuffer(buf) {
+        if (!buf || !buf.length) return '';
         let text;
         if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
             text = buf.slice(2).toString('utf16le');
@@ -49,6 +48,17 @@ class DocumentModel {
         if (text.charCodeAt(0) === 0xfeff) {
             text = text.slice(1);
         }
+        return text;
+    }
+
+    static readText(filePath) {
+        const target = path.resolve(filePath);
+        return DocumentModel.decodeBuffer(fs.readFileSync(target));
+    }
+
+    load(filePath) {
+        const target = path.resolve(filePath);
+        const text = DocumentModel.readText(target);
         this.filePath = target;
         this.content = text;
         this.isDirty = false;
@@ -419,6 +429,210 @@ class WorkspaceModel {
         fs.renameSync(itemPath, dest);
         return dest;
     }
+
+    _flattenFiles(nodes) {
+        const result = [];
+        for (const node of nodes || []) {
+            if (node.isDirectory) {
+                if (node.children) result.push(...this._flattenFiles(node.children));
+            } else {
+                result.push(node);
+            }
+        }
+        return result;
+    }
+
+    searchContent(query, { caseSensitive = false, isRegex = false, openDirtyOverrides = {}, extraOpenFiles = [], maxMatches = 500 } = {}) {
+        const rawQuery = String(query || '');
+        if (!rawQuery) {
+            return { query: rawQuery, totalMatches: 0, totalFiles: 0, truncated: false, error: null, results: [] };
+        }
+
+        let matcher;
+        try {
+            const pattern = isRegex ? rawQuery : rawQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            matcher = new RegExp(pattern, caseSensitive ? 'g' : 'gi');
+        } catch {
+            return { query: rawQuery, totalMatches: 0, totalFiles: 0, truncated: false, error: '正则表达式语法无效', results: [] };
+        }
+
+        const normalizedOverrides = {};
+        for (const [k, v] of Object.entries(openDirtyOverrides || {})) {
+            normalizedOverrides[normalizePathForCompare(k)] = v;
+        }
+
+        const candidates = this.rootPath ? this._flattenFiles(this.scanTree()) : [];
+        const seen = new Set(candidates.map(f => normalizePathForCompare(f.path)));
+        for (const extra of extraOpenFiles || []) {
+            if (!extra || !extra.path) continue;
+            const norm = normalizePathForCompare(extra.path);
+            if (!seen.has(norm)) {
+                seen.add(norm);
+                candidates.push({
+                    name: extra.name || path.basename(extra.path),
+                    path: extra.path,
+                    relativePath: extra.name || path.basename(extra.path)
+                });
+            }
+        }
+
+        const results = [];
+        let totalMatches = 0;
+        let truncated = false;
+        const maxFileSize = 5 * 1024 * 1024;
+        const perFileLimit = 50;
+
+        for (const file of candidates) {
+            if (totalMatches >= maxMatches) {
+                truncated = true;
+                break;
+            }
+            const normPath = normalizePathForCompare(file.path);
+            let contentText;
+            if (Object.prototype.hasOwnProperty.call(normalizedOverrides, normPath)) {
+                contentText = normalizedOverrides[normPath];
+            } else {
+                try {
+                    const stat = fs.statSync(file.path);
+                    if (stat.size > maxFileSize) continue;
+                    contentText = DocumentModel.readText(file.path);
+                } catch {
+                    continue;
+                }
+            }
+
+            const lines = String(contentText).replace(/\r\n?/g, '\n').split('\n');
+            const fileMatches = [];
+
+            for (let idx = 0; idx < lines.length; idx++) {
+                if (totalMatches >= maxMatches || fileMatches.length >= perFileLimit) {
+                    if (totalMatches >= maxMatches) truncated = true;
+                    break;
+                }
+                const lineText = lines[idx];
+                matcher.lastIndex = 0;
+                let handledZero = false;
+                let m;
+                while ((m = matcher.exec(lineText)) !== null) {
+                    if (totalMatches >= maxMatches || fileMatches.length >= perFileLimit) {
+                        if (totalMatches >= maxMatches) truncated = true;
+                        break;
+                    }
+                    const matchLen = m[0].length;
+                    if (matchLen === 0) {
+                        if (handledZero) break;
+                        handledZero = true;
+                        matcher.lastIndex = m.index + 1;
+                    }
+
+                    const lineLen = lineText.length;
+                    const clipStart = lineLen > 140 ? Math.max(0, m.index - 40) : 0;
+                    const clipEnd = lineLen > 140 ? Math.min(lineLen, Math.max(clipStart + 130, m.index + matchLen + 60)) : lineLen;
+                    const slice = lineText.slice(clipStart, clipEnd);
+                    const prefix = clipStart > 0 ? '…' : '';
+                    const suffix = clipEnd < lineLen ? '…' : '';
+                    const preview = prefix + slice + suffix;
+                    const matchStart = prefix.length + (m.index - clipStart);
+                    const clippedMatchLen = Math.min(matchLen, Math.max(0, slice.length - (m.index - clipStart)));
+
+                    fileMatches.push({
+                        line: idx + 1,
+                        preview,
+                        matchStart,
+                        matchLength: clippedMatchLen
+                    });
+                    totalMatches += 1;
+                }
+            }
+
+            if (fileMatches.length > 0) {
+                results.push({
+                    name: file.name,
+                    path: file.path,
+                    relativePath: file.relativePath,
+                    matches: fileMatches
+                });
+            }
+        }
+
+        return {
+            query: rawQuery,
+            totalMatches,
+            totalFiles: results.length,
+            truncated,
+            error: null,
+            results
+        };
+    }
+}
+
+class SessionStore {
+    constructor(filePath = null) {
+        this.filePath = filePath || path.join(TranslationCache.defaultDataDir(), 'session.json');
+    }
+
+    save(snapshot) {
+        try {
+            const dir = path.dirname(this.filePath);
+            fs.mkdirSync(dir, { recursive: true });
+            const tmp = path.join(dir, `.session-${process.pid}-${Date.now()}.tmp`);
+            const data = JSON.stringify(snapshot, null, 2);
+            try {
+                fs.writeFileSync(tmp, data, 'utf8');
+                fs.renameSync(tmp, this.filePath);
+            } catch {
+                try { fs.unlinkSync(tmp); } catch {}
+                fs.writeFileSync(this.filePath, data, 'utf8');
+            }
+        } catch {}
+    }
+
+    load() {
+        try {
+            if (!fs.existsSync(this.filePath)) return null;
+            const parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+            if (!parsed || !Array.isArray(parsed.tabs)) return null;
+            return {
+                version: parsed.version || 1,
+                activeIndex: Number.isInteger(parsed.activeIndex) ? parsed.activeIndex : 0,
+                tabs: parsed.tabs
+            };
+        } catch {
+            return null;
+        }
+    }
+
+    clear() {
+        try {
+            if (fs.existsSync(this.filePath)) fs.unlinkSync(this.filePath);
+        } catch {}
+    }
+
+    static buildSnapshot(tabManager, discardedUntitledIDs = new Set()) {
+        const entries = [];
+        let activeIdx = 0;
+
+        for (const tab of tabManager.tabs) {
+            if (!tab.doc.filePath) {
+                if (tab.isWelcomePlaceholder && !tab.doc.isDirty) continue;
+                if (discardedUntitledIDs.has(tab.id)) continue;
+                if (!tab.doc.isDirty && !String(tab.doc.content || '').trim()) continue;
+            }
+            if (tab.id === tabManager.activeTabID) {
+                activeIdx = entries.length;
+            }
+            entries.push({
+                path: tab.doc.filePath || null,
+                title: tab.doc.title,
+                scrollTop: Math.max(0, Number(tab.scrollTop) || 0),
+                dirty: Boolean(tab.doc.isDirty),
+                draftContent: tab.doc.isDirty ? tab.doc.content : null
+            });
+        }
+
+        activeIdx = entries.length === 0 ? 0 : Math.max(0, Math.min(activeIdx, entries.length - 1));
+        return { version: 1, activeIndex: activeIdx, tabs: entries };
+    }
 }
 
 class TranslationCache {
@@ -670,6 +884,7 @@ module.exports = {
     EditorTab,
     TabManager,
     WorkspaceModel,
+    SessionStore,
     TranslationCache,
     TranslationPromptBuilder,
     AskPromptBuilder,

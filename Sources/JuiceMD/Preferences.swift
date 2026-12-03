@@ -9,6 +9,10 @@ final class Preferences {
         static let migratedFromCarbonMD = "juicemd.migratedFromCarbonMD"
 
         static let theme = "juicemd.theme"
+        static let followSystemAppearance = "juicemd.followSystemAppearance"
+        static let preferredLightTheme = "juicemd.preferredLightTheme"
+        static let preferredDarkTheme = "juicemd.preferredDarkTheme"
+        static let restoreSession = "juicemd.restoreSession"
         static let zoom = "juicemd.zoom"
         static let pageWidth = "juicemd.pageWidth"
         static let sidebarOpen = "juicemd.sidebarOpen"
@@ -77,9 +81,65 @@ final class Preferences {
         }
     }
 
+    static let lightThemes: Set<String> = ["github", "newsprint", "pixyll", "gothic"]
+    static let darkThemes: Set<String> = ["night", "carbon"]
+
     var theme: String {
         get { defaults.string(forKey: Keys.theme) ?? "github" }
         set { defaults.set(newValue, forKey: Keys.theme) }
+    }
+
+    var followSystemAppearance: Bool {
+        get { defaults.bool(forKey: Keys.followSystemAppearance) }
+        set { defaults.set(newValue, forKey: Keys.followSystemAppearance) }
+    }
+
+    var preferredLightTheme: String {
+        get {
+            let v = defaults.string(forKey: Keys.preferredLightTheme) ?? "github"
+            return Self.lightThemes.contains(v) ? v : "github"
+        }
+        set {
+            defaults.set(Self.lightThemes.contains(newValue) ? newValue : "github", forKey: Keys.preferredLightTheme)
+        }
+    }
+
+    var preferredDarkTheme: String {
+        get {
+            let v = defaults.string(forKey: Keys.preferredDarkTheme) ?? "carbon"
+            return Self.darkThemes.contains(v) ? v : "carbon"
+        }
+        set {
+            defaults.set(Self.darkThemes.contains(newValue) ? newValue : "carbon", forKey: Keys.preferredDarkTheme)
+        }
+    }
+
+    var restoreSession: Bool {
+        get {
+            if defaults.object(forKey: Keys.restoreSession) == nil { return true }
+            return defaults.bool(forKey: Keys.restoreSession)
+        }
+        set { defaults.set(newValue, forKey: Keys.restoreSession) }
+    }
+
+    func recordThemeSelection(_ themeName: String) {
+        self.theme = themeName
+        if Self.darkThemes.contains(themeName) {
+            self.preferredDarkTheme = themeName
+        } else if Self.lightThemes.contains(themeName) {
+            self.preferredLightTheme = themeName
+        }
+    }
+
+    func effectiveTheme(systemIsDark: Bool) -> String {
+        if followSystemAppearance {
+            let resolved = systemIsDark ? preferredDarkTheme : preferredLightTheme
+            if self.theme != resolved {
+                self.theme = resolved
+            }
+            return resolved
+        }
+        return self.theme
     }
 
     var zoom: Double {
@@ -227,7 +287,11 @@ final class Preferences {
     @MainActor
     func toDictionary() -> [String: Any] {
         return [
-            "theme": theme,
+            "theme": effectiveTheme(systemIsDark: AppDelegate.isSystemDarkMode),
+            "followSystemAppearance": followSystemAppearance,
+            "preferredLightTheme": preferredLightTheme,
+            "preferredDarkTheme": preferredDarkTheme,
+            "restoreSession": restoreSession,
             "zoom": zoom,
             "pageWidth": pageWidth,
             "sidebarOpen": sidebarOpen,

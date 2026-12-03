@@ -4,8 +4,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { TranslationCache } = require('./core');
 
+const LIGHT_THEMES = new Set(['github', 'newsprint', 'pixyll', 'gothic']);
+const DARK_THEMES = new Set(['night', 'carbon']);
+
 const DEFAULTS = {
     theme: 'github',
+    followSystemAppearance: false,
+    preferredLightTheme: 'github',
+    preferredDarkTheme: 'carbon',
+    restoreSession: true,
     zoom: 1.0,
     pageWidth: '860',
     sidebarOpen: true,
@@ -64,6 +71,53 @@ class Preferences {
 
     get theme() { return this.data.theme || 'github'; }
     set theme(v) { this.data.theme = v || 'github'; this._save(); }
+
+    get followSystemAppearance() { return Boolean(this.data.followSystemAppearance); }
+    set followSystemAppearance(v) { this.data.followSystemAppearance = Boolean(v); this._save(); }
+
+    get preferredLightTheme() {
+        const v = this.data.preferredLightTheme || 'github';
+        return LIGHT_THEMES.has(v) ? v : 'github';
+    }
+    set preferredLightTheme(v) {
+        this.data.preferredLightTheme = LIGHT_THEMES.has(v) ? v : 'github';
+        this._save();
+    }
+
+    get preferredDarkTheme() {
+        const v = this.data.preferredDarkTheme || 'carbon';
+        return DARK_THEMES.has(v) ? v : 'carbon';
+    }
+    set preferredDarkTheme(v) {
+        this.data.preferredDarkTheme = DARK_THEMES.has(v) ? v : 'carbon';
+        this._save();
+    }
+
+    get restoreSession() { return typeof this.data.restoreSession === 'boolean' ? this.data.restoreSession : true; }
+    set restoreSession(v) { this.data.restoreSession = Boolean(v); this._save(); }
+
+    recordThemeSelection(themeName) {
+        const valid = (LIGHT_THEMES.has(themeName) || DARK_THEMES.has(themeName)) ? themeName : 'github';
+        this.data.theme = valid;
+        if (DARK_THEMES.has(valid)) {
+            this.data.preferredDarkTheme = valid;
+        } else {
+            this.data.preferredLightTheme = valid;
+        }
+        this._save();
+    }
+
+    effectiveTheme(systemIsDark = false) {
+        if (this.followSystemAppearance) {
+            const resolved = systemIsDark ? this.preferredDarkTheme : this.preferredLightTheme;
+            if (this.data.theme !== resolved) {
+                this.data.theme = resolved;
+                this._save();
+            }
+            return resolved;
+        }
+        return this.theme;
+    }
 
     get zoom() { return (typeof this.data.zoom === 'number' && this.data.zoom > 0) ? this.data.zoom : 1.0; }
     set zoom(v) { this.data.zoom = (typeof v === 'number' && v > 0) ? v : 1.0; this._save(); }
@@ -158,12 +212,16 @@ class Preferences {
     get askIncludeContext() { return this.data.ask.includeContext !== false; }
     set askIncludeContext(v) { this.data.ask.includeContext = Boolean(v); this._save(); }
 
-    toDictionary(secretStore, translationService) {
+    toDictionary(secretStore, translationService, systemIsDark = false) {
         const transKey = secretStore ? secretStore.deepSeekAPIKey : '';
         const askOwnKey = secretStore ? secretStore.askAPIKey : '';
         const reuse = this.askReuseTranslationKey;
         return {
-            theme: this.theme,
+            theme: this.effectiveTheme(systemIsDark),
+            followSystemAppearance: this.followSystemAppearance,
+            preferredLightTheme: this.preferredLightTheme,
+            preferredDarkTheme: this.preferredDarkTheme,
+            restoreSession: this.restoreSession,
             zoom: this.zoom,
             pageWidth: this.pageWidth,
             sidebarOpen: this.sidebarOpen,

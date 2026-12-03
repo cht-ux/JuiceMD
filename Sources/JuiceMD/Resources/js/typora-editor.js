@@ -15,6 +15,8 @@
             this.onOpenLink = options.onOpenLink || (() => {});
             this.onToast = options.onToast || (() => {});
             this.onCopyText = options.onCopyText || null;
+            this.onOpenLightbox = options.onOpenLightbox || null;
+            this.onCopyDiagramSvg = options.onCopyDiagramSvg || null;
             this.onBlockRendered = options.onBlockRendered || (() => {});
             this.onDocumentRendered = options.onDocumentRendered || (() => {});
             this.resolveAssetUrl = options.resolveAssetUrl || (u => u);
@@ -193,6 +195,52 @@
                         this.onOpenLink(href);
                     }
                     return;
+                }
+
+                // Mermaid diagram toolbar actions (Zoom / Copy SVG)
+                const diagramBtn = e.target.closest('.md-diagram-btn');
+                if (diagramBtn) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const diagramBox = diagramBtn.closest('.md-diagram-block');
+                    const svgEl = diagramBox ? diagramBox.querySelector('.md-diagram-canvas svg') : null;
+                    if (!svgEl) return;
+                    const act = diagramBtn.dataset.diagramAct;
+                    if (act === 'zoom' && typeof this.onOpenLightbox === 'function') {
+                        this.onOpenLightbox({ type: 'svg', svgEl, title: 'Mermaid 图表预览' });
+                    } else if (act === 'copy-svg' && typeof this.onCopyDiagramSvg === 'function') {
+                        this.onCopyDiagramSvg(svgEl);
+                    }
+                    return;
+                }
+
+                // Clicking rendered Mermaid diagram canvas in read-only mode opens Lightbox directly
+                const diagramCanvas = e.target.closest('.md-diagram-canvas');
+                if (diagramCanvas && this.readOnly && typeof this.onOpenLightbox === 'function') {
+                    const svgEl = diagramCanvas.querySelector('svg');
+                    if (svgEl) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        this.onOpenLightbox({ type: 'svg', svgEl, title: 'Mermaid 图表预览' });
+                        return;
+                    }
+                }
+
+                // Standalone image click -> open Lightbox (hold Option/Alt in edit mode to edit raw image Markdown)
+                const clickedImg = e.target.closest('img.md-image, .md-html-block img');
+                if (clickedImg && !clickedImg.closest('a[href]')) {
+                    if (!this.readOnly && e.altKey) {
+                        // Fall through to block activation for raw editing
+                    } else if (typeof this.onOpenLightbox === 'function') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        this.onOpenLightbox({
+                            type: 'image',
+                            src: clickedImg.currentSrc || clickedImg.getAttribute('src') || '',
+                            alt: clickedImg.getAttribute('alt') || clickedImg.getAttribute('title') || '图片预览'
+                        });
+                        return;
+                    }
                 }
 
                 // Activate block for seamless editing
@@ -1393,6 +1441,132 @@
                 return this._scrollToElement(el, 0);
             }
             return false;
+        }
+
+        scrollToLineAndHighlight(lineNumber, query = '', opts = {}) {
+            const targetLine = Math.max(1, Number(lineNumber) || 1);
+            if (this.sourceMode) {
+                const lines = this.sourceTextarea.value.split('\n');
+                const clampedLine = Math.min(targetLine - 1, Math.max(0, lines.length - 1));
+                let offset = 0;
+                for (let li = 0; li < clampedLine; li++) {
+                    offset += lines[li].length + 1;
+                }
+                const lineText = lines[clampedLine] || '';
+                let selStart = offset;
+                let selEnd = offset + lineText.length;
+                if (query) {
+                    try {
+                        const flags = opts.caseSensitive ? '' : 'i';
+                        const src = opts.regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                        const m = new RegExp(src, flags).exec(lineText);
+                        if (m && m[0].length > 0) {
+                            selStart = offset + m.index;
+                            selEnd = selStart + m[0].length;
+                        }
+                    } catch {}
+                }
+                const lineHeight = parseFloat(getComputedStyle(this.sourceTextarea).lineHeight) || 24;
+                const targetTop = Math.max(0, clampedLine * lineHeight - 60);
+                this.sourceTextarea.focus();
+                this.sourceTextarea.setSelectionRange(selStart, selEnd);
+                this.sourceTextarea.scrollTop = targetTop;
+                this.sourceGutter.scrollTop = targetTop;
+                return true;
+            }
+
+            clearTimeout(this._blurTimer);
+            this._blurTimer = null;
+            if (this.activeIndex !== -1) {
+                this.commitActiveBlock(true);
+            }
+
+            let targetIdx = -1;
+            for (let idx = 0; idx < this.blocks.length; idx++) {
+                const b = this.blocks[idx];
+                const s = b.startLine || 1;
+                const e = b.endLine || s;
+                if (targetLine >= s && targetLine <= e) {
+                    targetIdx = idx;
+                    break;
+                }
+                if (s <= targetLine) {
+                    targetIdx = idx;
+                }
+            }
+            if (targetIdx < 0 && this.blocks.length > 0) targetIdx = 0;
+            const blkEl = targetIdx >= 0 ? this.writeEl.querySelector(`.md-block[data-index="${targetIdx}"]`) : null;
+            if (!blkEl) return false;
+
+            this._scrollToElement(blkEl, 0.25);
+
+            // Briefly highlight matching query text inside target block if provided
+            if (query) {
+                try {
+                    const flags = 'g' + (opts.caseSensitive ? '' : 'i');
+                    const src = opts.regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                    const re = new RegExp(src, flags);
+                    const walker = document.createTreeWalker(blkEl, NodeFilter.SHOW_TEXT);
+                    const nodes = [];
+                    let tn;
+                    while ((tn = walker.nextNode())) {
+                        if (tn.parentElement && tn.parentElement.closest('textarea, button, .md-code-gutter')) continue;
+                        nodes.push(tn);
+                    }
+                    const createdMarks = [];
+                    for (const node of nodes) {
+                        const text = node.nodeValue;
+                        re.lastIndex = 0;
+                        if (!re.test(text)) continue;
+                        re.lastIndex = 0;
+                        const frag = document.createDocumentFragment();
+                        let last = 0;
+                        let m;
+                        while ((m = re.exec(text)) !== null) {
+                            if (m[0].length === 0) { re.lastIndex++; continue; }
+                            if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+                            const mark = document.createElement('mark');
+                            mark.className = 'ws-jump-mark';
+                            mark.textContent = m[0];
+                            frag.appendChild(mark);
+                            createdMarks.push(mark);
+                            last = m.index + m[0].length;
+                        }
+                        if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+                        node.parentNode.replaceChild(frag, node);
+                    }
+                    if (createdMarks.length > 0) {
+                        setTimeout(() => {
+                            for (const mark of createdMarks) {
+                                const p = mark.parentNode;
+                                if (p) {
+                                    p.replaceChild(document.createTextNode(mark.textContent), mark);
+                                    p.normalize();
+                                }
+                            }
+                        }, 2600);
+                    }
+                } catch {}
+            }
+            return true;
+        }
+
+        prepareForPrint() {
+            if (this.sourceMode) {
+                const raw = this.sourceTextarea.value || '';
+                this.blocks = global.CarbonMarkdown.parseBlocks(raw);
+                if (this.blocks.length === 0) {
+                    this.blocks.push({ type: 'paragraph', text: '', raw: '' });
+                }
+                this.renderAll();
+                return true;
+            }
+            clearTimeout(this._blurTimer);
+            this._blurTimer = null;
+            if (this.activeIndex !== -1) {
+                this.commitActiveBlock(true);
+            }
+            return true;
         }
 
         // ==================== Undo / Redo ====================
