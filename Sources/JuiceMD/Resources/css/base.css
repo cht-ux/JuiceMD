@@ -2584,8 +2584,8 @@ mark.find-match.find-current {
 }
 
 .settings-dialog {
-    width: min(680px, 92vw);
-    height: min(560px, 86vh);
+    width: min(740px, 92vw);
+    height: min(600px, 88vh);
     background: var(--popover-bg);
     box-shadow: var(--popover-shadow);
     border-radius: 12px;
@@ -3741,4 +3741,118 @@ mark.ws-jump-mark {
     font-family: var(--font-mono);
     font-size: 11.5px;
     color: #f8fafc;
+}
+
+/* ==================== v2.0.0 Typography, Editor & Settings Extras ==================== */
+body.hide-code-line-numbers .md-code-gutter {
+    display: none !important;
+}
+
+body.hide-status-stats #btn-word-count {
+    display: none !important;
+}
+
+body.code-soft-wrap .md-fences pre,
+body.code-soft-wrap .md-fences pre code {
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.typora-write textarea,
+.source-textarea,
+.md-fences pre {
+    tab-size: var(--tab-size, 4);
+}
+
+.settings-action-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 4px;
+}
+
+.settings-danger-btn {
+    color: #e5484d;
+    border-color: rgba(229, 72, 77, 0.35);
+}
+
+.settings-danger-btn:hover {
+    border-color: #e5484d;
+    background: rgba(229, 72, 77, 0.08);
+    color: #e5484d;
+}
+
+.settings-update-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 10px;
+    flex-wrap: wrap;
+}
+
+.settings-mono-textarea {
+    font-family: var(--font-mono);
+    font-size: 12px;
+}
+
+/* ==================== Shortcuts Reference Modal ==================== */
+.shortcuts-dialog {
+    width: min(560px, 90vw);
+    max-height: 80vh;
+    background: var(--popover-bg);
+    box-shadow: var(--popover-shadow);
+    border-radius: 12px;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    color: var(--text-color);
+}
+
+.shortcuts-filter-wrap {
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border-color);
+    flex-shrink: 0;
+}
+
+.shortcuts-list {
+    flex: 1;
+    overflow-y: auto;
+    padding: 10px 16px 18px;
+}
+
+.shortcut-group-title {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--muted-color);
+    margin: 12px 0 6px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--border-color);
+}
+
+.shortcut-group-title:first-child {
+    margin-top: 2px;
+}
+
+.shortcut-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 5px 4px;
+    font-size: 12.5px;
+}
+
+.shortcut-label {
+    color: var(--text-color);
+}
+
+.shortcut-kbd {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    border: 1px solid var(--border-color);
+    background: var(--code-bg);
+    color: var(--text-color);
+    white-space: nowrap;
 }

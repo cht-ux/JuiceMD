@@ -457,4 +457,100 @@ final class JuiceMDTests: XCTestCase {
         store.clear()
         XCTAssertNil(store.load())
     }
+
+    func testLineEndingsAndDefaultFileExtension() throws {
+        let crlfFile = tempDir.appendingPathComponent("win-eol.md")
+        try "Line 1\r\nLine 2\r\n".write(to: crlfFile, atomically: true, encoding: .utf8)
+
+        let doc = DocumentModel()
+        _ = try doc.load(from: crlfFile)
+        XCTAssertEqual(doc.detectedLineEnding, "\r\n")
+
+        // Preserve keeps CRLF even if edited content uses LF
+        _ = try doc.save(content: "Edited 1\nEdited 2\n", lineEnding: "preserve")
+        let preserved = try String(contentsOf: crlfFile, encoding: .utf8)
+        XCTAssertEqual(preserved, "Edited 1\r\nEdited 2\r\n")
+
+        // Force LF
+        _ = try doc.save(content: "Force LF\r\nNext", lineEnding: "lf")
+        let forcedLF = try String(contentsOf: crlfFile, encoding: .utf8)
+        XCTAssertEqual(forcedLF, "Force LF\nNext")
+        XCTAssertEqual(doc.detectedLineEnding, "\n")
+
+        // Force CRLF
+        _ = try doc.save(content: "Force CRLF\nNext", lineEnding: "crlf")
+        let forcedCRLF = try String(contentsOf: crlfFile, encoding: .utf8)
+        XCTAssertEqual(forcedCRLF, "Force CRLF\r\nNext")
+
+        // Default file extension .markdown
+        let created = try WorkspaceModel.createMarkdownFile(in: tempDir, name: "draft", defaultExtension: ".markdown")
+        XCTAssertEqual(created.lastPathComponent, "draft.markdown")
+    }
+
+    func testMediaExportUtilsAndVersionComparison() throws {
+        XCTAssertTrue(MediaExportUtils.isNewerVersion(latest: "v2.0.0", current: "1.1.2"))
+        XCTAssertFalse(MediaExportUtils.isNewerVersion(latest: "2.0.0", current: "2.0.0"))
+        XCTAssertFalse(MediaExportUtils.isNewerVersion(latest: "1.9.9", current: "2.0.0"))
+
+        let imgData = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let rel1 = try MediaExportUtils.saveImageData(
+            imgData,
+            ext: "png",
+            docBaseDir: tempDir.path,
+            docTitle: "My Note.md",
+            action: "copy_assets",
+            encodePath: false
+        )
+        XCTAssertTrue(rel1.hasPrefix("assets/image-"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tempDir.appendingPathComponent(rel1).path))
+
+        let rel2 = try MediaExportUtils.saveImageData(
+            imgData,
+            ext: "png",
+            docBaseDir: tempDir.path,
+            docTitle: "My Note.md",
+            action: "copy_filename_assets",
+            encodePath: true
+        )
+        XCTAssertTrue(rel2.hasPrefix("My%20Note.assets/image-"))
+
+        let srcImg = tempDir.appendingPathComponent("pic.png")
+        try imgData.write(to: srcImg)
+        let copied = try MediaExportUtils.copyOrReferenceImage(
+            sourceURL: srcImg,
+            docBaseDir: tempDir.path,
+            docTitle: "My Note.md",
+            action: "copy_custom",
+            customFolder: "media/img"
+        )
+        XCTAssertEqual(copied, "media/img/pic.png")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tempDir.appendingPathComponent("media/img/pic.png").path))
+
+        let relOnly = try MediaExportUtils.copyOrReferenceImage(
+            sourceURL: srcImg,
+            docBaseDir: tempDir.path,
+            docTitle: "My Note.md",
+            action: "relative"
+        )
+        XCTAssertEqual(relOnly, "pic.png")
+
+        let htmlIn = #"<p><img src="media/img/pic.png" alt="local"><img src="https://example.com/a.png" alt="remote"></p>"#
+        let htmlOut = MediaExportUtils.embedLocalImagesInHTML(htmlIn, baseDir: tempDir.path)
+        XCTAssertTrue(htmlOut.contains("data:image/png;base64,"))
+        XCTAssertTrue(htmlOut.contains("https://example.com/a.png"))
+    }
+
+    func testEmojiShortcodesAndSoftBreakOptions() throws {
+        let ctx = try makeJSContext()
+        ctx.setObject(":rocket: hello\nworld", forKeyedSubscript: "MD_EMOJI" as NSString)
+
+        let htmlEnabled = ctx.evaluateScript("CarbonMarkdown.renderDocument(MD_EMOJI, { enableEmoji: true, softBreakAsBr: true }).html")!.toString()!
+        XCTAssertTrue(htmlEnabled.contains("🚀"))
+        XCTAssertTrue(htmlEnabled.contains("<br>"))
+
+        let htmlDisabled = ctx.evaluateScript("CarbonMarkdown.renderDocument(MD_EMOJI, { enableEmoji: false, softBreakAsBr: false }).html")!.toString()!
+        XCTAssertFalse(htmlDisabled.contains("🚀"))
+        XCTAssertTrue(htmlDisabled.contains(":rocket:"))
+        XCTAssertFalse(htmlDisabled.contains("<br>"))
+    }
 }

@@ -13,11 +13,38 @@ const DEFAULTS = {
     preferredLightTheme: 'github',
     preferredDarkTheme: 'carbon',
     restoreSession: true,
+    startupBehavior: 'restore',
+    autoSave: false,
+    autoSaveDelay: 2,
+    lineEnding: 'preserve',
+    defaultFileExtension: '.md',
+    externalChangeBehavior: 'auto',
     zoom: 1.0,
+    lineHeight: 1.68,
     pageWidth: '860',
+    bodyFont: '',
+    codeFont: '',
+    showCodeLineNumbers: true,
+    showStatusBarStats: true,
+    customCSS: '',
     sidebarOpen: true,
     sidebarWidth: 260,
     defaultReadOnly: false,
+    autoPairBrackets: true,
+    tabSize: 4,
+    bulletMarker: '-',
+    spellcheck: false,
+    codeBlockWrap: false,
+    defaultCodeLang: '',
+    softBreakAsBr: true,
+    enableEmoji: true,
+    imageInsertAction: 'copy_assets',
+    imageCustomFolder: 'assets',
+    encodeImagePath: false,
+    pdfForceLightTheme: true,
+    pdfPageSize: 'A4',
+    pdfMargin: 'normal',
+    htmlEmbedImages: true,
     lastFolderPath: null,
     recentFiles: [],
     translation: {
@@ -212,6 +239,286 @@ class Preferences {
     get askIncludeContext() { return this.data.ask.includeContext !== false; }
     set askIncludeContext(v) { this.data.ask.includeContext = Boolean(v); this._save(); }
 
+    // General (v2.0)
+    get startupBehavior() {
+        const v = this.data.startupBehavior;
+        if (['restore', 'blank', 'welcome'].includes(v)) return v;
+        return this.restoreSession ? 'restore' : 'welcome';
+    }
+    set startupBehavior(v) {
+        const clean = ['restore', 'blank', 'welcome'].includes(v) ? v : 'restore';
+        this.data.startupBehavior = clean;
+        this.data.restoreSession = clean === 'restore';
+        this._save();
+    }
+
+    get autoSave() { return Boolean(this.data.autoSave); }
+    set autoSave(v) { this.data.autoSave = Boolean(v); this._save(); }
+
+    get autoSaveDelay() {
+        const n = Number(this.data.autoSaveDelay);
+        return Number.isFinite(n) && n >= 1 && n <= 30 ? Math.round(n) : 2;
+    }
+    set autoSaveDelay(v) {
+        const n = Number(v);
+        this.data.autoSaveDelay = Number.isFinite(n) ? Math.max(1, Math.min(30, Math.round(n))) : 2;
+        this._save();
+    }
+
+    get lineEnding() {
+        return ['preserve', 'lf', 'crlf'].includes(this.data.lineEnding) ? this.data.lineEnding : 'preserve';
+    }
+    set lineEnding(v) {
+        this.data.lineEnding = ['preserve', 'lf', 'crlf'].includes(v) ? v : 'preserve';
+        this._save();
+    }
+
+    get defaultFileExtension() {
+        return this.data.defaultFileExtension === '.markdown' ? '.markdown' : '.md';
+    }
+    set defaultFileExtension(v) {
+        this.data.defaultFileExtension = v === '.markdown' ? '.markdown' : '.md';
+        this._save();
+    }
+
+    get externalChangeBehavior() {
+        return ['auto', 'prompt'].includes(this.data.externalChangeBehavior) ? this.data.externalChangeBehavior : 'auto';
+    }
+    set externalChangeBehavior(v) {
+        this.data.externalChangeBehavior = ['auto', 'prompt'].includes(v) ? v : 'auto';
+        this._save();
+    }
+
+    // Appearance & Typography (v2.0)
+    get lineHeight() {
+        const n = Number(this.data.lineHeight);
+        return Number.isFinite(n) && n >= 1.3 && n <= 2.3 ? n : 1.68;
+    }
+    set lineHeight(v) {
+        const n = Number(v);
+        this.data.lineHeight = Number.isFinite(n) ? Math.max(1.3, Math.min(2.3, Math.round(n * 100) / 100)) : 1.68;
+        this._save();
+    }
+
+    get bodyFont() { return String(this.data.bodyFont || ''); }
+    set bodyFont(v) { this.data.bodyFont = String(v || '').trim(); this._save(); }
+
+    get codeFont() { return String(this.data.codeFont || ''); }
+    set codeFont(v) { this.data.codeFont = String(v || '').trim(); this._save(); }
+
+    get showCodeLineNumbers() { return this.data.showCodeLineNumbers !== false; }
+    set showCodeLineNumbers(v) { this.data.showCodeLineNumbers = Boolean(v); this._save(); }
+
+    get showStatusBarStats() { return this.data.showStatusBarStats !== false; }
+    set showStatusBarStats(v) { this.data.showStatusBarStats = Boolean(v); this._save(); }
+
+    get customCSS() { return String(this.data.customCSS || ''); }
+    set customCSS(v) { this.data.customCSS = String(v || ''); this._save(); }
+
+    // Editor (v2.0)
+    get autoPairBrackets() { return this.data.autoPairBrackets !== false; }
+    set autoPairBrackets(v) { this.data.autoPairBrackets = Boolean(v); this._save(); }
+
+    get tabSize() { return Number(this.data.tabSize) === 2 ? 2 : 4; }
+    set tabSize(v) { this.data.tabSize = Number(v) === 2 ? 2 : 4; this._save(); }
+
+    get bulletMarker() {
+        return ['-', '*', '+'].includes(this.data.bulletMarker) ? this.data.bulletMarker : '-';
+    }
+    set bulletMarker(v) {
+        this.data.bulletMarker = ['-', '*', '+'].includes(v) ? v : '-';
+        this._save();
+    }
+
+    get spellcheck() { return Boolean(this.data.spellcheck); }
+    set spellcheck(v) { this.data.spellcheck = Boolean(v); this._save(); }
+
+    get codeBlockWrap() { return Boolean(this.data.codeBlockWrap); }
+    set codeBlockWrap(v) { this.data.codeBlockWrap = Boolean(v); this._save(); }
+
+    get defaultCodeLang() { return String(this.data.defaultCodeLang || ''); }
+    set defaultCodeLang(v) { this.data.defaultCodeLang = String(v || '').trim(); this._save(); }
+
+    get softBreakAsBr() { return this.data.softBreakAsBr !== false; }
+    set softBreakAsBr(v) { this.data.softBreakAsBr = Boolean(v); this._save(); }
+
+    get enableEmoji() { return this.data.enableEmoji !== false; }
+    set enableEmoji(v) { this.data.enableEmoji = Boolean(v); this._save(); }
+
+    // Image & Export (v2.0)
+    get imageInsertAction() {
+        return ['copy_assets', 'copy_filename_assets', 'relative', 'copy_custom'].includes(this.data.imageInsertAction)
+            ? this.data.imageInsertAction
+            : 'copy_assets';
+    }
+    set imageInsertAction(v) {
+        this.data.imageInsertAction = ['copy_assets', 'copy_filename_assets', 'relative', 'copy_custom'].includes(v)
+            ? v
+            : 'copy_assets';
+        this._save();
+    }
+
+    get imageCustomFolder() {
+        const v = String(this.data.imageCustomFolder || '').trim();
+        return v || 'assets';
+    }
+    set imageCustomFolder(v) {
+        const clean = String(v || '').trim();
+        this.data.imageCustomFolder = clean || 'assets';
+        this._save();
+    }
+
+    get encodeImagePath() { return Boolean(this.data.encodeImagePath); }
+    set encodeImagePath(v) { this.data.encodeImagePath = Boolean(v); this._save(); }
+
+    get pdfForceLightTheme() { return this.data.pdfForceLightTheme !== false; }
+    set pdfForceLightTheme(v) { this.data.pdfForceLightTheme = Boolean(v); this._save(); }
+
+    get pdfPageSize() { return this.data.pdfPageSize === 'Letter' ? 'Letter' : 'A4'; }
+    set pdfPageSize(v) { this.data.pdfPageSize = v === 'Letter' ? 'Letter' : 'A4'; this._save(); }
+
+    get pdfMargin() {
+        return ['narrow', 'normal', 'wide'].includes(this.data.pdfMargin) ? this.data.pdfMargin : 'normal';
+    }
+    set pdfMargin(v) {
+        this.data.pdfMargin = ['narrow', 'normal', 'wide'].includes(v) ? v : 'normal';
+        this._save();
+    }
+
+    get htmlEmbedImages() { return this.data.htmlEmbedImages !== false; }
+    set htmlEmbedImages(v) { this.data.htmlEmbedImages = Boolean(v); this._save(); }
+
+    exportPortableDictionary() {
+        return {
+            schema: 'juicemd-config-v2',
+            theme: this.theme,
+            followSystemAppearance: this.followSystemAppearance,
+            preferredLightTheme: this.preferredLightTheme,
+            preferredDarkTheme: this.preferredDarkTheme,
+            restoreSession: this.restoreSession,
+            startupBehavior: this.startupBehavior,
+            autoSave: this.autoSave,
+            autoSaveDelay: this.autoSaveDelay,
+            lineEnding: this.lineEnding,
+            defaultFileExtension: this.defaultFileExtension,
+            externalChangeBehavior: this.externalChangeBehavior,
+            zoom: this.zoom,
+            lineHeight: this.lineHeight,
+            pageWidth: this.pageWidth,
+            bodyFont: this.bodyFont,
+            codeFont: this.codeFont,
+            showCodeLineNumbers: this.showCodeLineNumbers,
+            showStatusBarStats: this.showStatusBarStats,
+            customCSS: this.customCSS,
+            sidebarOpen: this.sidebarOpen,
+            sidebarWidth: this.sidebarWidth,
+            defaultReadOnly: this.defaultReadOnly,
+            autoPairBrackets: this.autoPairBrackets,
+            tabSize: this.tabSize,
+            bulletMarker: this.bulletMarker,
+            spellcheck: this.spellcheck,
+            codeBlockWrap: this.codeBlockWrap,
+            defaultCodeLang: this.defaultCodeLang,
+            softBreakAsBr: this.softBreakAsBr,
+            enableEmoji: this.enableEmoji,
+            imageInsertAction: this.imageInsertAction,
+            imageCustomFolder: this.imageCustomFolder,
+            encodeImagePath: this.encodeImagePath,
+            pdfForceLightTheme: this.pdfForceLightTheme,
+            pdfPageSize: this.pdfPageSize,
+            pdfMargin: this.pdfMargin,
+            htmlEmbedImages: this.htmlEmbedImages,
+            translation: {
+                baseURL: this.translationBaseURL,
+                model: this.translationModel,
+                targetLang: this.translationTargetLang,
+                style: this.translationStyle,
+                customPrompt: this.translationCustomPrompt,
+                translateTables: this.bilingualTranslateTables
+            },
+            ask: {
+                reuseTranslationKey: this.askReuseTranslationKey,
+                baseURL: this.askBaseURL,
+                model: this.askModel,
+                systemPrompt: this.askSystemPrompt,
+                includeContext: this.askIncludeContext
+            }
+        };
+    }
+
+    importPortableDictionary(dict) {
+        if (!dict || typeof dict !== 'object') return;
+        if (typeof dict.followSystemAppearance === 'boolean') this.data.followSystemAppearance = dict.followSystemAppearance;
+        if (dict.preferredLightTheme) this.preferredLightTheme = dict.preferredLightTheme;
+        if (dict.preferredDarkTheme) this.preferredDarkTheme = dict.preferredDarkTheme;
+        if (dict.theme && !this.followSystemAppearance) this.recordThemeSelection(dict.theme);
+        if (typeof dict.restoreSession === 'boolean') this.data.restoreSession = dict.restoreSession;
+        if (dict.startupBehavior) this.startupBehavior = dict.startupBehavior;
+        if (typeof dict.autoSave === 'boolean') this.data.autoSave = dict.autoSave;
+        if (dict.autoSaveDelay !== undefined) this.autoSaveDelay = dict.autoSaveDelay;
+        if (dict.lineEnding) this.lineEnding = dict.lineEnding;
+        if (dict.defaultFileExtension) this.defaultFileExtension = dict.defaultFileExtension;
+        if (dict.externalChangeBehavior) this.externalChangeBehavior = dict.externalChangeBehavior;
+        if (typeof dict.zoom === 'number') this.zoom = dict.zoom;
+        if (typeof dict.lineHeight === 'number') this.lineHeight = dict.lineHeight;
+        if (dict.pageWidth) this.data.pageWidth = String(dict.pageWidth);
+        if (typeof dict.bodyFont === 'string') this.data.bodyFont = dict.bodyFont.trim();
+        if (typeof dict.codeFont === 'string') this.data.codeFont = dict.codeFont.trim();
+        if (typeof dict.showCodeLineNumbers === 'boolean') this.data.showCodeLineNumbers = dict.showCodeLineNumbers;
+        if (typeof dict.showStatusBarStats === 'boolean') this.data.showStatusBarStats = dict.showStatusBarStats;
+        if (typeof dict.customCSS === 'string') this.data.customCSS = dict.customCSS;
+        if (typeof dict.sidebarOpen === 'boolean') this.data.sidebarOpen = dict.sidebarOpen;
+        if (dict.sidebarWidth !== undefined) this.sidebarWidth = dict.sidebarWidth;
+        if (typeof dict.defaultReadOnly === 'boolean') this.data.defaultReadOnly = dict.defaultReadOnly;
+        if (typeof dict.autoPairBrackets === 'boolean') this.data.autoPairBrackets = dict.autoPairBrackets;
+        if (dict.tabSize !== undefined) this.tabSize = dict.tabSize;
+        if (dict.bulletMarker) this.bulletMarker = dict.bulletMarker;
+        if (typeof dict.spellcheck === 'boolean') this.data.spellcheck = dict.spellcheck;
+        if (typeof dict.codeBlockWrap === 'boolean') this.data.codeBlockWrap = dict.codeBlockWrap;
+        if (typeof dict.defaultCodeLang === 'string') this.data.defaultCodeLang = dict.defaultCodeLang.trim();
+        if (typeof dict.softBreakAsBr === 'boolean') this.data.softBreakAsBr = dict.softBreakAsBr;
+        if (typeof dict.enableEmoji === 'boolean') this.data.enableEmoji = dict.enableEmoji;
+        if (dict.imageInsertAction) this.imageInsertAction = dict.imageInsertAction;
+        if (typeof dict.imageCustomFolder === 'string') this.imageCustomFolder = dict.imageCustomFolder;
+        if (typeof dict.encodeImagePath === 'boolean') this.data.encodeImagePath = dict.encodeImagePath;
+        if (typeof dict.pdfForceLightTheme === 'boolean') this.data.pdfForceLightTheme = dict.pdfForceLightTheme;
+        if (dict.pdfPageSize) this.pdfPageSize = dict.pdfPageSize;
+        if (dict.pdfMargin) this.pdfMargin = dict.pdfMargin;
+        if (typeof dict.htmlEmbedImages === 'boolean') this.data.htmlEmbedImages = dict.htmlEmbedImages;
+
+        const tr = dict.translation;
+        if (tr && typeof tr === 'object') {
+            if (typeof tr.baseURL === 'string') this.data.translation.baseURL = tr.baseURL;
+            if (typeof tr.model === 'string') this.data.translation.model = tr.model;
+            if (tr.targetLang) this.data.translation.targetLang = tr.targetLang;
+            if (tr.style) this.data.translation.style = tr.style;
+            if (typeof tr.customPrompt === 'string') this.data.translation.customPrompt = tr.customPrompt;
+            if (typeof tr.translateTables === 'boolean') this.data.translation.translateTables = tr.translateTables;
+        }
+        const ak = dict.ask;
+        if (ak && typeof ak === 'object') {
+            if (typeof ak.reuseTranslationKey === 'boolean') this.data.ask.reuseTranslationKey = ak.reuseTranslationKey;
+            if (typeof ak.baseURL === 'string') this.data.ask.baseURL = ak.baseURL;
+            if (typeof ak.model === 'string') this.data.ask.model = ak.model;
+            if (typeof ak.systemPrompt === 'string') this.data.ask.systemPrompt = ak.systemPrompt;
+            if (typeof ak.includeContext === 'boolean') this.data.ask.includeContext = ak.includeContext;
+        }
+        this._save();
+    }
+
+    resetToDefaults() {
+        const lastFolder = this.data.lastFolderPath || null;
+        const recent = Array.isArray(this.data.recentFiles) ? this.data.recentFiles : [];
+        const cachedTransModels = this.translationCachedModels;
+        const cachedAskModels = Array.isArray(this.data.ask && this.data.ask.cachedModels) ? this.data.ask.cachedModels : [];
+        this.data = structuredClone(DEFAULTS);
+        this.data.lastFolderPath = lastFolder;
+        this.data.recentFiles = recent;
+        this.data.translation.cachedModels = cachedTransModels;
+        this.data.ask.cachedModels = cachedAskModels;
+        this._save();
+    }
+
     toDictionary(secretStore, translationService, systemIsDark = false) {
         const transKey = secretStore ? secretStore.deepSeekAPIKey : '';
         const askOwnKey = secretStore ? secretStore.askAPIKey : '';
@@ -222,11 +529,38 @@ class Preferences {
             preferredLightTheme: this.preferredLightTheme,
             preferredDarkTheme: this.preferredDarkTheme,
             restoreSession: this.restoreSession,
+            startupBehavior: this.startupBehavior,
+            autoSave: this.autoSave,
+            autoSaveDelay: this.autoSaveDelay,
+            lineEnding: this.lineEnding,
+            defaultFileExtension: this.defaultFileExtension,
+            externalChangeBehavior: this.externalChangeBehavior,
             zoom: this.zoom,
+            lineHeight: this.lineHeight,
             pageWidth: this.pageWidth,
+            bodyFont: this.bodyFont,
+            codeFont: this.codeFont,
+            showCodeLineNumbers: this.showCodeLineNumbers,
+            showStatusBarStats: this.showStatusBarStats,
+            customCSS: this.customCSS,
             sidebarOpen: this.sidebarOpen,
             sidebarWidth: this.sidebarWidth,
             defaultReadOnly: this.defaultReadOnly,
+            autoPairBrackets: this.autoPairBrackets,
+            tabSize: this.tabSize,
+            bulletMarker: this.bulletMarker,
+            spellcheck: this.spellcheck,
+            codeBlockWrap: this.codeBlockWrap,
+            defaultCodeLang: this.defaultCodeLang,
+            softBreakAsBr: this.softBreakAsBr,
+            enableEmoji: this.enableEmoji,
+            imageInsertAction: this.imageInsertAction,
+            imageCustomFolder: this.imageCustomFolder,
+            encodeImagePath: this.encodeImagePath,
+            pdfForceLightTheme: this.pdfForceLightTheme,
+            pdfPageSize: this.pdfPageSize,
+            pdfMargin: this.pdfMargin,
+            htmlEmbedImages: this.htmlEmbedImages,
             translation: {
                 hasApiKey: Boolean(transKey),
                 maskedApiKey: secretStore ? secretStore.maskedAPIKey : '',

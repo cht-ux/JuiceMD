@@ -12,6 +12,7 @@ const {
     TabManager,
     WorkspaceModel,
     SessionStore,
+    MediaExportUtils,
     TranslationCache,
     TranslationPromptBuilder,
     AskPromptBuilder
@@ -402,5 +403,109 @@ test('WorkspaceModel.searchContent and SessionStore round-trip correctly', () =>
         assert.deepEqual(store.load(), snap);
         store.clear();
         assert.equal(store.load(), null);
+    });
+});
+
+test('v2.0.0 line endings, default extension, MediaExportUtils, portable Preferences & Emoji/SoftBreak', () => {
+    withTempDir((tempDir) => {
+        // 1. Line endings & .markdown default extension
+        const crlfFile = path.join(tempDir, 'win.md');
+        fs.writeFileSync(crlfFile, 'Alpha\r\nBeta\r\n', 'utf8');
+        const doc = new DocumentModel();
+        doc.load(crlfFile);
+        assert.equal(doc.detectedLineEnding, '\r\n');
+
+        doc.save('One\nTwo\n', null, 'preserve');
+        assert.equal(fs.readFileSync(crlfFile, 'utf8'), 'One\r\nTwo\r\n');
+
+        doc.save('One\r\nTwo\r\n', null, 'lf');
+        assert.equal(fs.readFileSync(crlfFile, 'utf8'), 'One\nTwo\n');
+
+        doc.save('One\nTwo\n', null, 'crlf');
+        assert.equal(fs.readFileSync(crlfFile, 'utf8'), 'One\r\nTwo\r\n');
+
+        const createdPath = WorkspaceModel.createMarkdownFile(tempDir, 'changelog', '.markdown');
+        assert.equal(path.basename(createdPath), 'changelog.markdown');
+
+        // 2. MediaExportUtils & semantic version checks
+        assert.equal(MediaExportUtils.isNewerVersion('v2.0.0', '1.1.2'), true);
+        assert.equal(MediaExportUtils.isNewerVersion('2.0.0', '2.0.0'), false);
+        assert.equal(MediaExportUtils.isNewerVersion('1.9.0', '2.0.0'), false);
+
+        const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+        const rel1 = MediaExportUtils.saveImageData(fakePng, 'png', tempDir, 'My Note.md', 'copy_assets', 'assets', false);
+        assert.ok(rel1.startsWith('assets/image-'));
+        assert.equal(fs.existsSync(path.join(tempDir, rel1)), true);
+
+        const rel2 = MediaExportUtils.saveImageData(fakePng, 'png', tempDir, 'My Note.md', 'copy_filename_assets', 'assets', true);
+        assert.ok(rel2.startsWith('My%20Note.assets/image-'));
+
+        const srcPic = path.join(tempDir, 'sample.png');
+        fs.writeFileSync(srcPic, fakePng);
+        const relCopied = MediaExportUtils.copyOrReferenceImage(srcPic, tempDir, 'My Note.md', 'copy_custom', 'media/sub', false);
+        assert.equal(relCopied, 'media/sub/sample.png');
+        assert.equal(fs.existsSync(path.join(tempDir, 'media/sub/sample.png')), true);
+
+        const embedded = MediaExportUtils.embedLocalImagesInHTML(
+            '<img src="media/sub/sample.png"><img src="https://example.com/r.png">',
+            tempDir
+        );
+        assert.ok(embedded.includes('data:image/png;base64,'));
+        assert.ok(embedded.includes('https://example.com/r.png'));
+
+        // 3. Preferences portable export/import & reset preserving SecretStore
+        const mockSafeStorage = {
+            isEncryptionAvailable: () => true,
+            encryptString: (s) => Buffer.from('ENC:' + s, 'utf8'),
+            decryptString: (b) => b.toString('utf8').replace(/^ENC:/, '')
+        };
+        const secrets = new SecretStore(path.join(tempDir, '.secrets.json'), mockSafeStorage);
+        secrets.deepSeekAPIKey = 'sk-secret-keep-me';
+
+        const prefs = new Preferences(path.join(tempDir, 'prefs.json'));
+        prefs.autoSave = true;
+        prefs.autoSaveDelay = 5;
+        prefs.lineHeight = 1.85;
+        prefs.customCSS = '.typora-write { color: #222; }';
+        prefs.enableEmoji = false;
+
+        const exported = prefs.exportPortableDictionary();
+        assert.equal(exported.autoSave, true);
+        assert.equal(exported.autoSaveDelay, 5);
+        assert.equal(exported.lineHeight, 1.85);
+        assert.equal(exported.translation.apiKey, undefined);
+        assert.equal(exported.ask.apiKey, undefined);
+        assert.equal(exported.lastFolderPath, undefined);
+
+        prefs.resetToDefaults();
+        assert.equal(prefs.autoSave, false);
+        assert.equal(prefs.enableEmoji, true);
+        assert.equal(secrets.deepSeekAPIKey, 'sk-secret-keep-me');
+
+        prefs.importPortableDictionary(exported);
+        assert.equal(prefs.autoSave, true);
+        assert.equal(prefs.autoSaveDelay, 5);
+        assert.equal(prefs.lineHeight, 1.85);
+        assert.equal(prefs.customCSS, '.typora-write { color: #222; }');
+        assert.equal(prefs.enableEmoji, false);
+
+        // 4. Shared Markdown Emoji & SoftBreak toggles
+        const ctx = makeFrontendVM();
+        ctx.MD_IN = ':rocket: line1\nline2';
+        const htmlOn = vm.runInContext('CarbonMarkdown.renderDocument(MD_IN, { enableEmoji: true, softBreakAsBr: true }).html', ctx);
+        assert.ok(htmlOn.includes('🚀'));
+        assert.ok(htmlOn.includes('<br>'));
+
+        const htmlOff = vm.runInContext('CarbonMarkdown.renderDocument(MD_IN, { enableEmoji: false, softBreakAsBr: false }).html', ctx);
+        assert.ok(!htmlOff.includes('🚀'));
+        assert.ok(htmlOff.includes(':rocket:'));
+        assert.ok(!htmlOff.includes('<br>'));
+
+        // 5. Windows Help menu has update check & shortcuts reference
+        const dummyHandlers = new Proxy({}, { get: () => () => {} });
+        const template = buildMenuTemplate(dummyHandlers, 'github', false);
+        const json = JSON.stringify(template);
+        assert.ok(json.includes('快捷键一览'));
+        assert.ok(json.includes('检查更新...'));
     });
 });

@@ -17,9 +17,20 @@
             this.onCopyText = options.onCopyText || null;
             this.onOpenLightbox = options.onOpenLightbox || null;
             this.onCopyDiagramSvg = options.onCopyDiagramSvg || null;
+            this.onPasteImage = options.onPasteImage || null;
             this.onBlockRendered = options.onBlockRendered || (() => {});
             this.onDocumentRendered = options.onDocumentRendered || (() => {});
             this.resolveAssetUrl = options.resolveAssetUrl || (u => u);
+
+            this.editorSettings = {
+                autoPairBrackets: true,
+                tabSize: 4,
+                bulletMarker: '-',
+                spellcheck: false,
+                defaultCodeLang: '',
+                softBreakAsBr: true,
+                enableEmoji: true
+            };
 
             this.blocks = [];
             this.outline = [];
@@ -270,17 +281,117 @@
             });
 
             this.sourceTextarea.addEventListener('keydown', (e) => {
+                if (this._handleAutoPairKeydown(e, this.sourceTextarea)) return;
                 if (e.key === 'Tab') {
                     e.preventDefault();
                     const ta = this.sourceTextarea;
                     const start = ta.selectionStart;
                     const end = ta.selectionEnd;
-                    ta.value = ta.value.slice(0, start) + '    ' + ta.value.slice(end);
-                    ta.selectionStart = ta.selectionEnd = start + 4;
+                    const spaces = ' '.repeat(this.editorSettings.tabSize === 2 ? 2 : 4);
+                    ta.value = ta.value.slice(0, start) + spaces + ta.value.slice(end);
+                    ta.selectionStart = ta.selectionEnd = start + spaces.length;
                     this._updateSourceGutter();
                     this.onChange(ta.value, true);
                 }
             });
+
+            // Clipboard image paste handling (⌘V / Ctrl+V)
+            document.addEventListener('paste', (e) => {
+                if (this.readOnly || typeof this.onPasteImage !== 'function') return;
+                const activeTag = document.activeElement && document.activeElement.tagName;
+                if (activeTag === 'INPUT' || activeTag === 'SELECT') return;
+                if (document.activeElement && document.activeElement.closest('.modal-overlay, .find-bar, .sel-ask-panel, .sel-card')) return;
+                const cd = e.clipboardData;
+                if (!cd || !cd.items) return;
+                for (const item of Array.from(cd.items)) {
+                    if (item.kind === 'file' && item.type && item.type.startsWith('image/')) {
+                        const file = item.getAsFile();
+                        if (!file) continue;
+                        e.preventDefault();
+                        const ext = (item.type.split('/')[1] || 'png').replace(/jpeg/i, 'jpg').replace(/[^a-z0-9]/gi, '') || 'png';
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                            const dataUrl = String(reader.result || '');
+                            const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+                            if (base64) {
+                                this.onPasteImage({ base64, ext });
+                            }
+                        };
+                        reader.readAsDataURL(file);
+                        return;
+                    }
+                }
+            });
+        }
+
+        updateEditorSettings(next = {}) {
+            const prevSoft = this.editorSettings.softBreakAsBr;
+            const prevEmoji = this.editorSettings.enableEmoji;
+            Object.assign(this.editorSettings, next);
+            this.sourceTextarea.spellcheck = Boolean(this.editorSettings.spellcheck);
+            document.documentElement.style.setProperty('--tab-size', String(this.editorSettings.tabSize === 2 ? 2 : 4));
+            const activeTa = this.writeEl.querySelector('.md-block-input');
+            if (activeTa) activeTa.spellcheck = Boolean(this.editorSettings.spellcheck);
+            if ((prevSoft !== this.editorSettings.softBreakAsBr || prevEmoji !== this.editorSettings.enableEmoji) && !this.sourceMode) {
+                this.renderAll();
+            }
+        }
+
+        _handleAutoPairKeydown(e, ta) {
+            if (!this.editorSettings.autoPairBrackets || this.readOnly) return false;
+            if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return false;
+
+            const pairs = { '(': ')', '[': ']', '{': '}', '"': '"', "'": "'", '`': '`', '*': '*' };
+            const start = ta.selectionStart;
+            const end = ta.selectionEnd;
+            const val = ta.value;
+
+            if (e.key === 'Backspace' && start === end && start > 0 && start < val.length) {
+                const prev = val[start - 1];
+                const next = val[start];
+                if (pairs[prev] === next) {
+                    e.preventDefault();
+                    ta.value = val.slice(0, start - 1) + val.slice(start + 1);
+                    ta.selectionStart = ta.selectionEnd = start - 1;
+                    ta.dispatchEvent(new Event('input'));
+                    return true;
+                }
+                return false;
+            }
+
+            const closingValues = new Set(Object.values(pairs));
+            if (closingValues.has(e.key) && start === end && val[start] === e.key) {
+                // Skip over matching closing delimiter
+                if (pairs[e.key] !== e.key || val[start] === e.key) {
+                    e.preventDefault();
+                    ta.selectionStart = ta.selectionEnd = start + 1;
+                    return true;
+                }
+            }
+
+            const close = pairs[e.key];
+            if (!close) return false;
+
+            if (start !== end) {
+                e.preventDefault();
+                const selected = val.slice(start, end);
+                ta.value = val.slice(0, start) + e.key + selected + close + val.slice(end);
+                ta.selectionStart = start + 1;
+                ta.selectionEnd = end + 1;
+                ta.dispatchEvent(new Event('input'));
+                return true;
+            }
+
+            // Don't auto-pair quote/asterisk immediately after alphanumeric char (e.g., it's / 2*3)
+            if ((e.key === "'" || e.key === '"' || e.key === '*') && start > 0 && /[A-Za-z0-9]/.test(val[start - 1])) {
+                return false;
+            }
+
+            e.preventDefault();
+            ta.value = val.slice(0, start) + e.key + close + val.slice(end);
+            ta.selectionStart = ta.selectionEnd = start + 1;
+            ta.dispatchEvent(new Event('input'));
+            return true;
         }
 
         _copyText(text) {
@@ -341,7 +452,9 @@
             return {
                 outline: this.outline,
                 linkRefs: global.CarbonMarkdown.extractLinkRefs ? global.CarbonMarkdown.extractLinkRefs(this.blocks) : {},
-                resolveAssetUrl: this.resolveAssetUrl
+                resolveAssetUrl: this.resolveAssetUrl,
+                softBreakAsBr: this.editorSettings.softBreakAsBr,
+                enableEmoji: this.editorSettings.enableEmoji
             };
         }
 
@@ -585,14 +698,16 @@
                 });
 
                 ta.addEventListener('keydown', (e) => {
+                    if (this._handleAutoPairKeydown(e, ta)) return;
                     if (e.key === 'Escape') {
                         e.preventDefault();
                         this.commitActiveBlock(true);
                     } else if (e.key === 'Tab') {
                         e.preventDefault();
                         const s = ta.selectionStart, en = ta.selectionEnd;
-                        ta.value = ta.value.slice(0, s) + '    ' + ta.value.slice(en);
-                        ta.selectionStart = ta.selectionEnd = s + 4;
+                        const spaces = ' '.repeat(this.editorSettings.tabSize === 2 ? 2 : 4);
+                        ta.value = ta.value.slice(0, s) + spaces + ta.value.slice(en);
+                        ta.selectionStart = ta.selectionEnd = s + spaces.length;
                         ta.dispatchEvent(new Event('input'));
                     } else if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                         e.preventDefault();
@@ -670,7 +785,7 @@
 
             ta.rows = 1;
             ta.value = block.raw;
-            ta.spellcheck = false;
+            ta.spellcheck = Boolean(this.editorSettings.spellcheck);
             wrap.appendChild(ta);
             wrapper.appendChild(wrap);
             this._autoResize(ta);
@@ -864,6 +979,9 @@
             const start = ta.selectionStart;
             const end = ta.selectionEnd;
 
+            // Auto-pair brackets & Markdown delimiters
+            if (this._handleAutoPairKeydown(e, ta)) return;
+
             // Escape commits and returns to pure rendered view
             if (e.key === 'Escape') {
                 e.preventDefault();
@@ -871,18 +989,22 @@
                 return;
             }
 
-            // Tab indent/outdent in lists
+            // Tab indent/outdent in lists & paragraphs
             if (e.key === 'Tab') {
                 e.preventDefault();
+                const tabWidth = this.editorSettings.tabSize === 2 ? 2 : 4;
+                const spaces = ' '.repeat(tabWidth);
                 const lineStart = val.lastIndexOf('\n', start - 1) + 1;
                 if (e.shiftKey) {
-                    if (val.slice(lineStart, lineStart + 2) === '  ') {
-                        ta.value = val.slice(0, lineStart) + val.slice(lineStart + 2);
-                        ta.selectionStart = ta.selectionEnd = Math.max(lineStart, start - 2);
+                    const leading = val.slice(lineStart, lineStart + tabWidth).match(/^ */)[0].length;
+                    const rem = Math.min(tabWidth, leading);
+                    if (rem > 0) {
+                        ta.value = val.slice(0, lineStart) + val.slice(lineStart + rem);
+                        ta.selectionStart = ta.selectionEnd = Math.max(lineStart, start - rem);
                     }
                 } else {
-                    ta.value = val.slice(0, lineStart) + '  ' + val.slice(lineStart);
-                    ta.selectionStart = ta.selectionEnd = start + 2;
+                    ta.value = val.slice(0, lineStart) + spaces + val.slice(lineStart);
+                    ta.selectionStart = ta.selectionEnd = start + tabWidth;
                 }
                 ta.dispatchEvent(new Event('input'));
                 return;
@@ -1154,11 +1276,13 @@
                 this.onToast(msg);
                 return;
             }
+            const bm = this.editorSettings.bulletMarker || '-';
+            const defLang = this.editorSettings.defaultCodeLang || '';
             if (this.sourceMode) {
                 const inserts = {
                     h1: '# ', h2: '## ', h3: '### ', h4: '#### ', h5: '##### ', h6: '###### ',
-                    paragraph: '', blockquote: '> ', ul: '- ', ol: '1. ', task: '- [ ] ',
-                    code: '```swift\n\n```', math: '$$\n\n$$',
+                    paragraph: '', blockquote: '> ', ul: `${bm} `, ol: '1. ', task: `${bm} [ ] `,
+                    code: `\`\`\`${defLang}\n\n\`\`\``, math: '$$\n\n$$',
                     table: '| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n| 内容 | 内容 | 内容 |',
                     hr: '---', toc: '[TOC]'
                 };
@@ -1180,7 +1304,7 @@
                 this.commitActiveBlock(false);
                 const insertAt = Math.min(idx + 1, this.blocks.length);
                 let newBlk;
-                if (kind === 'code') newBlk = { type: 'code', lang: '', code: '', fence: '```', raw: '```\n\n```' };
+                if (kind === 'code') newBlk = { type: 'code', lang: defLang, code: '', fence: '```', raw: `\`\`\`${defLang}\n\n\`\`\`` };
                 else if (kind === 'math') newBlk = { type: 'math', tex: 'E = mc^2', raw: '$$\nE = mc^2\n$$' };
                 else if (kind === 'table') {
                     newBlk = {
@@ -1208,7 +1332,7 @@
 
             const prefixes = {
                 h1: '# ', h2: '## ', h3: '### ', h4: '#### ', h5: '##### ', h6: '###### ',
-                paragraph: '', blockquote: '> ', ul: '- ', ol: '1. ', task: '- [ ] '
+                paragraph: '', blockquote: '> ', ul: `${bm} `, ol: '1. ', task: `${bm} [ ] `
             };
             const prefix = prefixes[kind];
             if (prefix === undefined) return;

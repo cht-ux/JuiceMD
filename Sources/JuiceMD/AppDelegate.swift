@@ -135,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #else
         let archLabel = "Intel 原生版"
         #endif
-        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.2.0"
+        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.0.0"
         alert.informativeText = "版本 \(version) (\(archLabel))\n\n受 Typora 启发的极简 macOS Markdown 阅读与写作应用。\n支持实时无缝渲染、浏览器式多标签页、划词与双语对照翻译、AI 划词问答、多主题切换、大纲导航、数学公式、流程图及 PDF/HTML 导出。"
         alert.addButton(withTitle: "好")
         alert.runModal()
@@ -318,5 +318,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func openSampleGuide(_ sender: Any?) {
         (activeController ?? createWindow()).openSampleGuide()
+    }
+
+    @objc func showShortcuts(_ sender: Any?) {
+        (activeController ?? createWindow()).execEditorCommand("showShortcuts")
+    }
+
+    @objc func checkForUpdates(_ sender: Any?) {
+        (activeController ?? createWindow()).checkForUpdates(silentIfLatest: false, showModal: true)
     }
 }

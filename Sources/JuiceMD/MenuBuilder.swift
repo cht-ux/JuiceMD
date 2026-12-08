@@ -14,6 +14,7 @@ enum MenuBuilder {
         let appMenuItem = NSMenuItem()
         let appMenu = NSMenu(title: "JuiceMD")
         appMenu.addItem(withTitle: "关于 JuiceMD", action: #selector(AppDelegate.showAbout(_:)), keyEquivalent: "").target = target
+        addItem(appMenu, "检查更新...", #selector(AppDelegate.checkForUpdates(_:)), "", [], target)
         appMenu.addItem(.separator())
         addItem(appMenu, "设置...", #selector(AppDelegate.openSettings(_:)), ",", [.command], target)
         appMenu.addItem(.separator())
@@ -190,6 +191,9 @@ enum MenuBuilder {
         let helpMenuItem = NSMenuItem()
         let helpMenu = NSMenu(title: "帮助")
         addItem(helpMenu, "打开 JuiceMD 欢迎与语法示例文档", #selector(AppDelegate.openSampleGuide(_:)), "", [], target)
+        addItem(helpMenu, "快捷键一览", #selector(AppDelegate.showShortcuts(_:)), "", [], target)
+        helpMenu.addItem(.separator())
+        addItem(helpMenu, "检查更新...", #selector(AppDelegate.checkForUpdates(_:)), "", [], target)
         NSApp.helpMenu = helpMenu
         helpMenuItem.submenu = helpMenu
         mainMenu.addItem(helpMenuItem)

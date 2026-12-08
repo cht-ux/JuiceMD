@@ -26,6 +26,28 @@
         return true;
     }
 
+    const EMOJI_MAP = {
+        smile: '😄', grin: '😁', joy: '😂', wink: '😉', blush: '😊',
+        thinking: '🤔', sunglasses: '😎', heart_eyes: '😍', sob: '😭', scream: '😱',
+        thumbsup: '👍', '+1': '👍', thumbsdown: '👎', '-1': '👎', ok_hand: '👌',
+        clap: '👏', pray: '🙏', wave: '👋', eyes: '👀', point_right: '👉',
+        arrow_right: '➡️', heart: '❤️', star: '⭐', sparkles: '✨', fire: '🔥',
+        zap: '⚡', rocket: '🚀', tada: '🎉', party_popper: '🎉', bulb: '💡',
+        memo: '📝', pencil: '✏️', books: '📚', bookmark: '🔖', folder: '📁',
+        page_facing_up: '📄', link: '🔗', mag: '🔍', lock: '🔒', key: '🔑',
+        gear: '⚙️', wrench: '🔧', package: '📦', bug: '🐛', shield: '🛡️',
+        bell: '🔔', loudspeaker: '📢', speech_balloon: '💬', thought_balloon: '💭',
+        calendar: '📅', clock1: '🕐', hourglass: '⏳', chart_with_upwards_trend: '📈',
+        white_check_mark: '✅', check: '✔️', x: '❌', warning: '⚠️', info: 'ℹ️',
+        question: '❓', exclamation: '❗', '100': '💯', trophy: '🏆', medal: '🏅',
+        crown: '👑', gem: '💎', rainbow: '🌈', sun: '☀️', moon: '🌙',
+        cloud: '☁️', umbrella: '☂️', snowflake: '❄️', leaf: '🍃', seedling: '🌱',
+        herb: '🌿', orange: '🍊', tangerine: '🍊', apple: '🍎', lemon: '🍋',
+        strawberry: '🍓', peach: '🍑', grapes: '🍇', watermelon: '🍉', coffee: '☕',
+        computer: '💻', keyboard: '⌨️', desktop_computer: '🖥️', iphone: '📱',
+        globe_with_meridians: '🌐', earth_asia: '🌏'
+    };
+
     // Parse a Markdown document into lossless structured blocks
     function parseBlocks(markdown) {
         const normalized = String(markdown || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
@@ -531,8 +553,20 @@
         s = s.replace(/\^([^\s^\n]+)\^/g, '<sup>$1</sup>');
         s = s.replace(/(?<!~)~([^\s~\n]+)~(?!~)/g, '<sub>$1</sub>');
 
-        // Line breaks (two trailing spaces or soft newline inside paragraph)
-        s = s.replace(/  \n/g, '<br>').replace(/\n/g, '<br>');
+        // Emoji shortcodes (:rocket:, :orange:, etc.) when enabled
+        if (!ctx || ctx.enableEmoji !== false) {
+            s = s.replace(/:([a-z0-9_+-]+):/gi, (full, code) => {
+                const em = EMOJI_MAP[code.toLowerCase()];
+                return em ? em : full;
+            });
+        }
+
+        // Line breaks (GFM soft break vs strict CommonMark)
+        if (ctx && ctx.softBreakAsBr === false) {
+            s = s.replace(/(?:  |\\)\n/g, '<br>').replace(/\n/g, ' ');
+        } else {
+            s = s.replace(/  \n/g, '<br>').replace(/\n/g, '<br>');
+        }
 
         // Restore placeholders
         s = s.replace(/\u0000PH(\d+)\u0000/g, (_, idx) => placeholders[Number(idx)] || '');

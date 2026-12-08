@@ -166,7 +166,9 @@ function buildMenuTemplate(handlers, activeTheme = 'github', followSystem = fals
             label: '帮助',
             submenu: [
                 { label: '打开 JuiceMD 欢迎与语法示例文档', click: () => handlers.openSampleGuide() },
+                { label: '快捷键一览', click: () => handlers.exec('showShortcuts') },
                 { type: 'separator' },
+                { label: '检查更新...', click: () => handlers.checkForUpdates() },
                 { label: '关于 JuiceMD', click: () => handlers.showAbout() }
             ]
         }

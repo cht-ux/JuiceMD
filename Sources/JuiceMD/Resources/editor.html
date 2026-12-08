@@ -6,6 +6,7 @@
     <title>JuiceMD</title>
     <link rel="stylesheet" href="css/themes.css">
     <link rel="stylesheet" href="css/base.css">
+    <style id="juicemd-custom-css"></style>
 </head>
 <body class="sidebar-open">
     <div id="app">
@@ -296,13 +297,112 @@
             </div>
             <div class="settings-body">
                 <nav class="settings-sidebar">
-                    <button type="button" class="settings-nav-btn is-active" data-settings-tab="general">通用与外观</button>
-                    <button type="button" class="settings-nav-btn" data-settings-tab="translation">翻译设置</button>
-                    <button type="button" class="settings-nav-btn" data-settings-tab="ask">AI 问答设置</button>
+                    <button type="button" class="settings-nav-btn is-active" data-settings-tab="general">通用</button>
+                    <button type="button" class="settings-nav-btn" data-settings-tab="appearance">外观与排版</button>
+                    <button type="button" class="settings-nav-btn" data-settings-tab="editor">编辑器</button>
+                    <button type="button" class="settings-nav-btn" data-settings-tab="mediaExport">图片与导出</button>
+                    <button type="button" class="settings-nav-btn" data-settings-tab="translation">AI 翻译</button>
+                    <button type="button" class="settings-nav-btn" data-settings-tab="ask">AI 问答</button>
                 </nav>
                 <div class="settings-content">
-                    <!-- General & Appearance Tab -->
+                    <!-- 1. General Tab -->
                     <section id="settings-pane-general" class="settings-pane is-active">
+                        <div class="settings-group">
+                            <div class="settings-group-title">启动与文件</div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>启动时行为</strong>
+                                    <span>控制打开新窗口时的默认视图（保持与会话恢复联动）</span>
+                                </div>
+                                <select id="set-startup-behavior" class="settings-select">
+                                    <option value="restore">恢复上次会话与草稿</option>
+                                    <option value="welcome">打开欢迎示例文档</option>
+                                    <option value="blank">新建空白文档</option>
+                                </select>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>默认展开左侧边栏</strong>
+                                    <span>启动窗口时自动显示文件树与大纲</span>
+                                </div>
+                                <label class="settings-switch"><input id="set-sidebar-open" type="checkbox" checked><span class="switch-track"></span></label>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>新建文件默认扩展名</strong>
+                                    <span>新建与另存为时的默认后缀格式</span>
+                                </div>
+                                <select id="set-default-ext" class="settings-select">
+                                    <option value=".md">.md</option>
+                                    <option value=".markdown">.markdown</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="settings-group">
+                            <div class="settings-group-title">保存与协作</div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>自动保存已关联文档</strong>
+                                    <span>停止输入后或切出窗口时自动写入磁盘</span>
+                                </div>
+                                <label class="settings-switch"><input id="set-auto-save" type="checkbox"><span class="switch-track"></span></label>
+                            </div>
+                            <div id="set-autosave-delay-row" class="settings-row hidden">
+                                <div class="settings-label">
+                                    <strong>自动保存延迟（秒）</strong>
+                                    <span>停止输入多少秒后触发自动落盘</span>
+                                </div>
+                                <select id="set-auto-save-delay" class="settings-select">
+                                    <option value="1">1 秒</option>
+                                    <option value="2">2 秒</option>
+                                    <option value="5">5 秒</option>
+                                    <option value="10">10 秒</option>
+                                </select>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>保存时换行符格式</strong>
+                                    <span>跨平台协作建议按需求锁定 LF 或 CRLF</span>
+                                </div>
+                                <select id="set-line-ending" class="settings-select">
+                                    <option value="preserve">保持原文件格式</option>
+                                    <option value="lf">LF (macOS / Linux)</option>
+                                    <option value="crlf">CRLF (Windows)</option>
+                                </select>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>磁盘文件被外部修改时</strong>
+                                    <span>未编辑状态下检测到外部程序改动文件时的处理策略</span>
+                                </div>
+                                <select id="set-external-change" class="settings-select">
+                                    <option value="auto">自动静默重新加载</option>
+                                    <option value="prompt">弹窗询问后再加载</option>
+                                </select>
+                            </div>
+                        </div>
+
+                        <div class="settings-group">
+                            <div class="settings-group-title">配置管理与更新</div>
+                            <div class="settings-action-row">
+                                <button type="button" id="btn-export-config" class="settings-sub-btn">导出配置…</button>
+                                <button type="button" id="btn-import-config" class="settings-sub-btn">导入配置…</button>
+                                <button type="button" id="btn-open-data-dir" class="settings-sub-btn">打开数据目录</button>
+                                <button type="button" id="btn-open-shortcuts" class="settings-sub-btn">快捷键一览</button>
+                                <button type="button" id="btn-reset-prefs" class="settings-sub-btn settings-danger-btn">恢复默认</button>
+                            </div>
+                            <div class="settings-help" style="margin-top:6px;">导入导出仅包含外观、编辑器及接口偏好，不包含本地加密的 API Key。</div>
+                            <div class="settings-update-row">
+                                <button type="button" id="btn-check-updates" class="settings-sub-btn">检查更新</button>
+                                <span id="set-update-status" class="settings-test-status">对比 GitHub Releases 最新版本</span>
+                                <button type="button" id="btn-download-update" class="link-reset-btn hidden">前往下载 →</button>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- 2. Appearance & Typography Tab -->
+                    <section id="settings-pane-appearance" class="settings-pane">
                         <div class="settings-group">
                             <div class="settings-group-title">外观主题</div>
                             <div class="theme-grid settings-theme-grid">
@@ -341,6 +441,7 @@
                         </div>
 
                         <div class="settings-group">
+                            <div class="settings-group-title">字号与版式</div>
                             <div class="settings-row">
                                 <div class="settings-label">
                                     <strong>正文字体大小</strong>
@@ -349,6 +450,16 @@
                                 <div class="settings-control-inline">
                                     <input id="set-font-slider" type="range" min="12" max="28" step="1" value="16">
                                     <span id="set-font-val" class="settings-val-badge">16 px</span>
+                                </div>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>正文行高（Line Height）</strong>
+                                    <span>调节长文阅读的垂直呼吸感（1.3 – 2.3）</span>
+                                </div>
+                                <div class="settings-control-inline">
+                                    <input id="set-line-height-slider" type="range" min="1.3" max="2.3" step="0.04" value="1.68">
+                                    <span id="set-line-height-val" class="settings-val-badge">1.68</span>
                                 </div>
                             </div>
                             <div class="settings-row">
@@ -363,9 +474,63 @@
                                     <option value="full">全宽 (100%)</option>
                                 </select>
                             </div>
+                            <div class="settings-two-col" style="margin-top:8px;">
+                                <div class="settings-field">
+                                    <label for="set-body-font-preset">正文字体</label>
+                                    <select id="set-body-font-preset" class="settings-select settings-select-full">
+                                        <option value="">跟随主题默认</option>
+                                        <option value="sans">现代无衬线 (PingFang / Segoe UI)</option>
+                                        <option value="serif">优雅衬线 (宋体 / Georgia)</option>
+                                        <option value="kai">文楷阅读体 (LXGW WenKai / 楷体)</option>
+                                        <option value="mono">全等宽写作风</option>
+                                        <option value="__custom__">自定义字体名称…</option>
+                                    </select>
+                                    <input id="set-body-font-custom" type="text" class="settings-input settings-custom-model hidden" placeholder="例如：&quot;LXGW WenKai&quot;, sans-serif" autocomplete="off" spellcheck="false">
+                                </div>
+                                <div class="settings-field">
+                                    <label for="set-code-font-preset">代码等宽字体</label>
+                                    <select id="set-code-font-preset" class="settings-select settings-select-full">
+                                        <option value="">跟随主题默认</option>
+                                        <option value="sfmono">SF Mono / Cascadia Code</option>
+                                        <option value="jetbrains">JetBrains Mono</option>
+                                        <option value="firacode">Fira Code / Consolas</option>
+                                        <option value="__custom__">自定义等宽字体…</option>
+                                    </select>
+                                    <input id="set-code-font-custom" type="text" class="settings-input settings-custom-model hidden" placeholder="例如：&quot;JetBrains Mono&quot;, monospace" autocomplete="off" spellcheck="false">
+                                </div>
+                            </div>
                         </div>
 
                         <div class="settings-group">
+                            <div class="settings-group-title">界面细节与自定义 CSS</div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>代码块显示行号</strong>
+                                    <span>控制围栏代码块左侧行号栏显示</span>
+                                </div>
+                                <label class="settings-switch"><input id="set-show-code-linenum" type="checkbox" checked><span class="switch-track"></span></label>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>底部状态栏显示字数统计</strong>
+                                    <span>显示词数按钮与文档阅读时长面板</span>
+                                </div>
+                                <label class="settings-switch"><input id="set-show-status-stats" type="checkbox" checked><span class="switch-track"></span></label>
+                            </div>
+                            <div class="settings-field" style="margin-top:8px;">
+                                <div class="settings-field-head">
+                                    <label for="set-custom-css">自定义 CSS 片段（实时注入并支持导出 HTML）</label>
+                                    <button type="button" id="btn-clear-custom-css" class="link-reset-btn">清空</button>
+                                </div>
+                                <textarea id="set-custom-css" class="settings-textarea settings-mono-textarea" rows="3" placeholder="例如：.typora-write h1 { letter-spacing: 0.02em; }"></textarea>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- 3. Editor Tab -->
+                    <section id="settings-pane-editor" class="settings-pane">
+                        <div class="settings-group">
+                            <div class="settings-group-title">阅读与输入习惯</div>
                             <div class="settings-row">
                                 <div class="settings-label">
                                     <strong>启动时默认开启只读阅读模式</strong>
@@ -375,17 +540,142 @@
                             </div>
                             <div class="settings-row">
                                 <div class="settings-label">
-                                    <strong>默认展开左侧边栏</strong>
-                                    <span>启动窗口时自动显示文件树与大纲</span>
+                                    <strong>自动补全括号与 Markdown 符号</strong>
+                                    <span>输入 ( [ { &quot; ' ` * 时自动配对闭合并支持选中包裹</span>
                                 </div>
-                                <label class="settings-switch"><input id="set-sidebar-open" type="checkbox" checked><span class="switch-track"></span></label>
+                                <label class="settings-switch"><input id="set-auto-pair" type="checkbox" checked><span class="switch-track"></span></label>
                             </div>
                             <div class="settings-row">
                                 <div class="settings-label">
-                                    <strong>启动时恢复上次打开的标签页与草稿</strong>
-                                    <span>自动记录已打开文档、滚动进度及未保存草稿</span>
+                                    <strong>Tab 缩进空格数</strong>
+                                    <span>应用于列表、代码块与源代码编辑模式</span>
                                 </div>
-                                <label class="settings-switch"><input id="set-restore-session" type="checkbox" checked><span class="switch-track"></span></label>
+                                <select id="set-tab-size" class="settings-select">
+                                    <option value="2">2 空格</option>
+                                    <option value="4">4 空格</option>
+                                </select>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>默认无序列表符号</strong>
+                                    <span>通过菜单插入无序/任务列表时使用的前缀符号</span>
+                                </div>
+                                <select id="set-bullet-marker" class="settings-select">
+                                    <option value="-">短横线 ( - )</option>
+                                    <option value="*">星号 ( * )</option>
+                                    <option value="+">加号 ( + )</option>
+                                </select>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>英文拼写检查</strong>
+                                    <span>在正文段落与源码编辑区启用系统拼写下划线检查</span>
+                                </div>
+                                <label class="settings-switch"><input id="set-spellcheck" type="checkbox"><span class="switch-track"></span></label>
+                            </div>
+                        </div>
+
+                        <div class="settings-group">
+                            <div class="settings-group-title">代码块与 Markdown 渲染</div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>代码块长行自动折行</strong>
+                                    <span>关闭时超长代码保持横向滚动，开启时自动换行显示</span>
+                                </div>
+                                <label class="settings-switch"><input id="set-code-wrap" type="checkbox"><span class="switch-track"></span></label>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>新建代码块默认语言</strong>
+                                    <span>通过段落菜单或快捷键插入代码块时的默认高亮语言</span>
+                                </div>
+                                <input id="set-default-code-lang" type="text" class="settings-input" style="width:140px;" placeholder="留空 / swift / py" autocomplete="off" spellcheck="false">
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>单个回车保留硬换行（GFM 风格）</strong>
+                                    <span>关闭时严格遵循 CommonMark（两个空格或反斜杠才换行）</span>
+                                </div>
+                                <label class="settings-switch"><input id="set-soft-break" type="checkbox" checked><span class="switch-track"></span></label>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>渲染 Emoji 短代码</strong>
+                                    <span>将 :rocket: :tada: :orange: 等短代码自动显示为 Emoji</span>
+                                </div>
+                                <label class="settings-switch"><input id="set-enable-emoji" type="checkbox" checked><span class="switch-track"></span></label>
+                            </div>
+                        </div>
+                    </section>
+
+                    <!-- 4. Image & Export Tab -->
+                    <section id="settings-pane-mediaExport" class="settings-pane">
+                        <div class="settings-group">
+                            <div class="settings-group-title">图片插入与粘贴归档</div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>拖入或粘贴图片时的处理方式</strong>
+                                    <span>剪贴板截图按 ⌘V / Ctrl+V 时将自动保存为本地 PNG 并插入</span>
+                                </div>
+                                <select id="set-image-action" class="settings-select">
+                                    <option value="copy_assets">复制到 ./assets 文件夹</option>
+                                    <option value="copy_filename_assets">复制到 ./文件名.assets</option>
+                                    <option value="copy_custom">复制到指定子目录</option>
+                                    <option value="relative">仅使用原路径（拖入不复制）</option>
+                                </select>
+                            </div>
+                            <div id="set-image-custom-row" class="settings-row hidden">
+                                <div class="settings-label">
+                                    <strong>自定义相对图片目录</strong>
+                                    <span>相对于当前 Markdown 文件所在目录</span>
+                                </div>
+                                <input id="set-image-custom-folder" type="text" class="settings-input" style="width:180px;" placeholder="assets/images" autocomplete="off" spellcheck="false">
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>对图片路径中的中文与空格进行 URL 编码</strong>
+                                    <span>提升在 GitHub / 静态站点生成器中的兼容性</span>
+                                </div>
+                                <label class="settings-switch"><input id="set-encode-image-path" type="checkbox"><span class="switch-track"></span></label>
+                            </div>
+                        </div>
+
+                        <div class="settings-group">
+                            <div class="settings-group-title">PDF 与 HTML 导出</div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>深色主题下导出 PDF / 打印时自动切为浅色主题</strong>
+                                    <span>使用「浅色配对主题」排版打印，避免导出黑底文档</span>
+                                </div>
+                                <label class="settings-switch"><input id="set-pdf-force-light" type="checkbox" checked><span class="switch-track"></span></label>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>PDF 纸张大小</strong>
+                                    <span>应用于「导出为 PDF」与原生打印面板</span>
+                                </div>
+                                <select id="set-pdf-pagesize" class="settings-select">
+                                    <option value="A4">A4 (210 × 297 mm)</option>
+                                    <option value="Letter">US Letter</option>
+                                </select>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>PDF 页面边距</strong>
+                                    <span>设置上下左右打印留白大小</span>
+                                </div>
+                                <select id="set-pdf-margin" class="settings-select">
+                                    <option value="narrow">较窄 (18pt / 0.25in)</option>
+                                    <option value="normal">标准 (36pt / 0.5in)</option>
+                                    <option value="wide">较宽 (54pt / 0.75in)</option>
+                                </select>
+                            </div>
+                            <div class="settings-row">
+                                <div class="settings-label">
+                                    <strong>导出独立 HTML 时内嵌本地图片</strong>
+                                    <span>将本地图片转为 Base64 写入单文件 HTML，分享给他人不裂图</span>
+                                </div>
+                                <label class="settings-switch"><input id="set-html-embed-images" type="checkbox" checked><span class="switch-track"></span></label>
                             </div>
                         </div>
                     </section>
@@ -569,6 +859,20 @@
                 <button type="button" id="btn-prompt-cancel" class="settings-sub-btn">取消</button>
                 <button type="button" id="btn-prompt-confirm" class="settings-primary-btn">确定</button>
             </div>
+        </div>
+    </div>
+
+    <!-- Shortcuts Reference Modal -->
+    <div id="shortcuts-overlay" class="modal-overlay settings-overlay hidden">
+        <div class="shortcuts-dialog" role="dialog" aria-modal="true" aria-label="快捷键一览">
+            <div class="settings-header">
+                <span class="settings-title">快捷键一览</span>
+                <button type="button" id="btn-shortcuts-close" class="find-icon-btn" title="关闭 (Esc)">×</button>
+            </div>
+            <div class="shortcuts-filter-wrap">
+                <input id="shortcuts-filter-input" type="text" class="settings-input" placeholder="筛选快捷键或功能名称..." autocomplete="off" spellcheck="false">
+            </div>
+            <div id="shortcuts-list" class="shortcuts-list"></div>
         </div>
     </div>
 

@@ -154,11 +154,12 @@ public final class WorkspaceModel {
         return dirs + files
     }
 
-    public static func createMarkdownFile(in dirURL: URL, name: String) throws -> URL {
+    public static func createMarkdownFile(in dirURL: URL, name: String, defaultExtension: String = ".md") throws -> URL {
+        let ext = defaultExtension.lowercased() == ".markdown" ? ".markdown" : ".md"
         var clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if clean.isEmpty { clean = "新建文档.md" }
+        if clean.isEmpty { clean = "新建文档\(ext)" }
         if !clean.lowercased().hasSuffix(".md") && !clean.lowercased().hasSuffix(".markdown") {
-            clean += ".md"
+            clean += ext
         }
         let target = dirURL.appendingPathComponent(clean)
         if !FileManager.default.fileExists(atPath: target.path) {

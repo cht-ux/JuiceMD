@@ -95,11 +95,38 @@
         followSystemAppearance: false,
         preferredLightTheme: 'github',
         preferredDarkTheme: 'carbon',
+        startupBehavior: 'restore',
         restoreSession: true,
+        autoSave: false,
+        autoSaveDelay: 2,
+        lineEnding: 'preserve',
+        defaultFileExtension: '.md',
+        externalChangeBehavior: 'auto',
         zoom: 1.0,
+        lineHeight: 1.68,
         pageWidth: '860',
+        bodyFont: '',
+        codeFont: '',
+        showCodeLineNumbers: true,
+        showStatusBarStats: true,
+        customCSS: '',
         sidebarOpen: true,
         defaultReadOnly: false,
+        autoPairBrackets: true,
+        tabSize: 4,
+        bulletMarker: '-',
+        spellcheck: false,
+        codeBlockWrap: false,
+        defaultCodeLang: '',
+        softBreakAsBr: true,
+        enableEmoji: true,
+        imageInsertAction: 'copy_assets',
+        imageCustomFolder: 'assets',
+        encodeImagePath: false,
+        pdfForceLightTheme: true,
+        pdfPageSize: 'A4',
+        pdfMargin: 'normal',
+        htmlEmbedImages: true,
         initialPrefsApplied: false,
         wsSearchRequestId: 0,
         translationConfig: {
@@ -259,6 +286,7 @@
         onCopyText: (text) => sendToNative('copyText', { text }),
         onOpenLightbox: (item) => openLightbox(item),
         onCopyDiagramSvg: (svgEl) => copyDiagramSvg(svgEl),
+        onPasteImage: (payload) => sendToNative('savePastedImage', payload),
         onOpenLink: (href) => {
             sendToNative('openLink', { href, baseDir: state.baseDir || '' });
         },
@@ -880,6 +908,66 @@
         });
         if (notifyNative) {
             sendToNative('pageWidthChanged', { width: val });
+        }
+    }
+
+    const BODY_FONT_PRESETS = {
+        sans: '-apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif',
+        serif: '"Songti SC", "Noto Serif SC", Georgia, "Times New Roman", serif',
+        kai: '"LXGW WenKai", "Kaiti SC", "STKaiti", "KaiTi", serif',
+        mono: '"SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, monospace'
+    };
+    const CODE_FONT_PRESETS = {
+        sfmono: '"SF Mono", "Cascadia Code", Menlo, Consolas, monospace',
+        jetbrains: '"JetBrains Mono", "SF Mono", Menlo, Consolas, monospace',
+        firacode: '"Fira Code", Consolas, "SF Mono", Menlo, monospace'
+    };
+
+    function applyTypographyAndCSS(p) {
+        if (!p) return;
+        const lh = Math.max(1.3, Math.min(2.3, Number(p.lineHeight) || 1.68));
+        document.documentElement.style.setProperty('--line-height', String(Math.round(lh * 100) / 100));
+
+        const tabSize = Number(p.tabSize) === 2 ? 2 : 4;
+        document.documentElement.style.setProperty('--tab-size', String(tabSize));
+
+        const bodyFontRaw = typeof p.bodyFont === 'string' ? p.bodyFont.trim() : '';
+        if (!bodyFontRaw) {
+            document.documentElement.style.removeProperty('--font-body');
+            document.documentElement.style.removeProperty('--font-heading');
+        } else {
+            const resolvedBody = BODY_FONT_PRESETS[bodyFontRaw] || bodyFontRaw;
+            document.documentElement.style.setProperty('--font-body', resolvedBody);
+            document.documentElement.style.setProperty('--font-heading', resolvedBody);
+        }
+
+        const codeFontRaw = typeof p.codeFont === 'string' ? p.codeFont.trim() : '';
+        if (!codeFontRaw) {
+            document.documentElement.style.removeProperty('--font-mono');
+        } else {
+            const resolvedCode = CODE_FONT_PRESETS[codeFontRaw] || codeFontRaw;
+            document.documentElement.style.setProperty('--font-mono', resolvedCode);
+        }
+
+        document.body.classList.toggle('hide-code-line-numbers', p.showCodeLineNumbers === false);
+        document.body.classList.toggle('hide-status-stats', p.showStatusBarStats === false);
+        document.body.classList.toggle('code-soft-wrap', Boolean(p.codeBlockWrap));
+
+        const customCssEl = document.getElementById('juicemd-custom-css');
+        if (customCssEl) {
+            customCssEl.textContent = typeof p.customCSS === 'string' ? p.customCSS : '';
+        }
+
+        if (typeof editor.updateEditorSettings === 'function') {
+            editor.updateEditorSettings({
+                autoPairBrackets: p.autoPairBrackets !== false,
+                tabSize,
+                bulletMarker: ['-', '*', '+'].includes(p.bulletMarker) ? p.bulletMarker : '-',
+                spellcheck: Boolean(p.spellcheck),
+                defaultCodeLang: typeof p.defaultCodeLang === 'string' ? p.defaultCodeLang : '',
+                softBreakAsBr: p.softBreakAsBr !== false,
+                enableEmoji: p.enableEmoji !== false
+            });
         }
     }
 
@@ -1674,16 +1762,64 @@
     // ==================== Unified App Settings Modal (⌘,) ====================
     const settingsOverlay = document.getElementById('settings-overlay');
     const settingsNavBtns = document.querySelectorAll('.settings-nav-btn');
-    const setFontSlider = document.getElementById('set-font-slider');
-    const setFontVal = document.getElementById('set-font-val');
-    const setPageWidth = document.getElementById('set-page-width');
-    const setDefaultReadOnly = document.getElementById('set-default-readonly');
+
+    // General tab refs
+    const setStartupBehavior = document.getElementById('set-startup-behavior');
     const setSidebarOpenEl = document.getElementById('set-sidebar-open');
+    const setDefaultExt = document.getElementById('set-default-ext');
+    const setAutoSave = document.getElementById('set-auto-save');
+    const setAutoSaveDelayRow = document.getElementById('set-autosave-delay-row');
+    const setAutoSaveDelay = document.getElementById('set-auto-save-delay');
+    const setLineEnding = document.getElementById('set-line-ending');
+    const setExternalChange = document.getElementById('set-external-change');
+    const btnExportConfig = document.getElementById('btn-export-config');
+    const btnImportConfig = document.getElementById('btn-import-config');
+    const btnOpenDataDir = document.getElementById('btn-open-data-dir');
+    const btnOpenShortcuts = document.getElementById('btn-open-shortcuts');
+    const btnResetPrefs = document.getElementById('btn-reset-prefs');
+    const btnCheckUpdates = document.getElementById('btn-check-updates');
+    const setUpdateStatus = document.getElementById('set-update-status');
+    const btnDownloadUpdate = document.getElementById('btn-download-update');
+
+    // Appearance & Typography tab refs
     const setFollowSystem = document.getElementById('set-follow-system');
     const setAutoThemePair = document.getElementById('set-auto-theme-pair');
     const setLightTheme = document.getElementById('set-light-theme');
     const setDarkTheme = document.getElementById('set-dark-theme');
-    const setRestoreSession = document.getElementById('set-restore-session');
+    const setFontSlider = document.getElementById('set-font-slider');
+    const setFontVal = document.getElementById('set-font-val');
+    const setLineHeightSlider = document.getElementById('set-line-height-slider');
+    const setLineHeightVal = document.getElementById('set-line-height-val');
+    const setPageWidth = document.getElementById('set-page-width');
+    const setBodyFontPreset = document.getElementById('set-body-font-preset');
+    const setBodyFontCustom = document.getElementById('set-body-font-custom');
+    const setCodeFontPreset = document.getElementById('set-code-font-preset');
+    const setCodeFontCustom = document.getElementById('set-code-font-custom');
+    const setShowCodeLineNum = document.getElementById('set-show-code-linenum');
+    const setShowStatusStats = document.getElementById('set-show-status-stats');
+    const setCustomCSS = document.getElementById('set-custom-css');
+    const btnClearCustomCSS = document.getElementById('btn-clear-custom-css');
+
+    // Editor tab refs
+    const setDefaultReadOnly = document.getElementById('set-default-readonly');
+    const setAutoPair = document.getElementById('set-auto-pair');
+    const setTabSize = document.getElementById('set-tab-size');
+    const setBulletMarker = document.getElementById('set-bullet-marker');
+    const setSpellcheck = document.getElementById('set-spellcheck');
+    const setCodeWrap = document.getElementById('set-code-wrap');
+    const setDefaultCodeLang = document.getElementById('set-default-code-lang');
+    const setSoftBreak = document.getElementById('set-soft-break');
+    const setEnableEmoji = document.getElementById('set-enable-emoji');
+
+    // Image & Export tab refs
+    const setImageAction = document.getElementById('set-image-action');
+    const setImageCustomRow = document.getElementById('set-image-custom-row');
+    const setImageCustomFolder = document.getElementById('set-image-custom-folder');
+    const setEncodeImagePath = document.getElementById('set-encode-image-path');
+    const setPdfForceLight = document.getElementById('set-pdf-force-light');
+    const setPdfPageSize = document.getElementById('set-pdf-pagesize');
+    const setPdfMargin = document.getElementById('set-pdf-margin');
+    const setHtmlEmbedImages = document.getElementById('set-html-embed-images');
 
     // Translation settings refs
     const setTransApiKey = document.getElementById('set-trans-apikey');
@@ -1718,6 +1854,81 @@
     let settingsClearKeyFlag = false;
     let settingsClearAskKeyFlag = false;
     let settingsPreviewBackup = null;
+    let lastUpdateUrl = '';
+
+    function setFontSelector(selectEl, customEl, presetsObj, value) {
+        if (!selectEl || !customEl) return;
+        const val = typeof value === 'string' ? value.trim() : '';
+        if (!val) {
+            selectEl.value = '';
+            customEl.value = '';
+            customEl.classList.add('hidden');
+        } else if (Object.prototype.hasOwnProperty.call(presetsObj, val)) {
+            selectEl.value = val;
+            customEl.value = '';
+            customEl.classList.add('hidden');
+        } else {
+            selectEl.value = '__custom__';
+            customEl.value = val;
+            customEl.classList.remove('hidden');
+        }
+    }
+
+    function readFontSelector(selectEl, customEl) {
+        if (!selectEl) return '';
+        if (selectEl.value === '__custom__') {
+            return (customEl && customEl.value.trim()) || '';
+        }
+        return selectEl.value || '';
+    }
+
+    function syncStateFromPrefs(prefs) {
+        if (!prefs) return;
+        if (typeof prefs.followSystemAppearance === 'boolean') state.followSystemAppearance = prefs.followSystemAppearance;
+        if (prefs.preferredLightTheme) state.preferredLightTheme = prefs.preferredLightTheme;
+        if (prefs.preferredDarkTheme) state.preferredDarkTheme = prefs.preferredDarkTheme;
+        if (prefs.startupBehavior) state.startupBehavior = prefs.startupBehavior;
+        if (typeof prefs.restoreSession === 'boolean') {
+            state.restoreSession = prefs.restoreSession;
+            if (!prefs.startupBehavior) {
+                state.startupBehavior = prefs.restoreSession ? 'restore' : 'welcome';
+            }
+        }
+        if (typeof prefs.autoSave === 'boolean') state.autoSave = prefs.autoSave;
+        if (typeof prefs.autoSaveDelay === 'number') state.autoSaveDelay = prefs.autoSaveDelay;
+        if (prefs.lineEnding) state.lineEnding = prefs.lineEnding;
+        if (prefs.defaultFileExtension) state.defaultFileExtension = prefs.defaultFileExtension;
+        if (prefs.externalChangeBehavior) state.externalChangeBehavior = prefs.externalChangeBehavior;
+        if (typeof prefs.lineHeight === 'number') state.lineHeight = prefs.lineHeight;
+        if (typeof prefs.bodyFont === 'string') state.bodyFont = prefs.bodyFont;
+        if (typeof prefs.codeFont === 'string') state.codeFont = prefs.codeFont;
+        if (typeof prefs.showCodeLineNumbers === 'boolean') state.showCodeLineNumbers = prefs.showCodeLineNumbers;
+        if (typeof prefs.showStatusBarStats === 'boolean') state.showStatusBarStats = prefs.showStatusBarStats;
+        if (typeof prefs.customCSS === 'string') state.customCSS = prefs.customCSS;
+        if (typeof prefs.defaultReadOnly === 'boolean') state.defaultReadOnly = prefs.defaultReadOnly;
+        if (typeof prefs.autoPairBrackets === 'boolean') state.autoPairBrackets = prefs.autoPairBrackets;
+        if (typeof prefs.tabSize === 'number') state.tabSize = prefs.tabSize;
+        if (prefs.bulletMarker) state.bulletMarker = prefs.bulletMarker;
+        if (typeof prefs.spellcheck === 'boolean') state.spellcheck = prefs.spellcheck;
+        if (typeof prefs.codeBlockWrap === 'boolean') state.codeBlockWrap = prefs.codeBlockWrap;
+        if (typeof prefs.defaultCodeLang === 'string') state.defaultCodeLang = prefs.defaultCodeLang;
+        if (typeof prefs.softBreakAsBr === 'boolean') state.softBreakAsBr = prefs.softBreakAsBr;
+        if (typeof prefs.enableEmoji === 'boolean') state.enableEmoji = prefs.enableEmoji;
+        if (prefs.imageInsertAction) state.imageInsertAction = prefs.imageInsertAction;
+        if (typeof prefs.imageCustomFolder === 'string') state.imageCustomFolder = prefs.imageCustomFolder;
+        if (typeof prefs.encodeImagePath === 'boolean') state.encodeImagePath = prefs.encodeImagePath;
+        if (typeof prefs.pdfForceLightTheme === 'boolean') state.pdfForceLightTheme = prefs.pdfForceLightTheme;
+        if (prefs.pdfPageSize) state.pdfPageSize = prefs.pdfPageSize;
+        if (prefs.pdfMargin) state.pdfMargin = prefs.pdfMargin;
+        if (typeof prefs.htmlEmbedImages === 'boolean') state.htmlEmbedImages = prefs.htmlEmbedImages;
+        if (prefs.translation) {
+            state.translationConfig = Object.assign({}, state.translationConfig, prefs.translation);
+            if (bilingual) bilingual.setTranslateTables(state.translationConfig.translateTables);
+        }
+        if (prefs.ask) {
+            state.askConfig = Object.assign({}, state.askConfig, prefs.ask);
+        }
+    }
 
     function rebuildModelOptions(selectEl, customEl, models, selectedModel) {
         if (!selectEl || !customEl) return;
@@ -1773,11 +1984,15 @@
         });
     }
 
+    const SETTINGS_TABS = ['general', 'appearance', 'editor', 'mediaExport', 'translation', 'ask'];
+
     function switchSettingsTab(tabName) {
-        settingsNavBtns.forEach(btn => btn.classList.toggle('is-active', btn.dataset.settingsTab === tabName));
-        document.getElementById('settings-pane-general').classList.toggle('is-active', tabName === 'general');
-        document.getElementById('settings-pane-translation').classList.toggle('is-active', tabName === 'translation');
-        document.getElementById('settings-pane-ask').classList.toggle('is-active', tabName === 'ask');
+        const target = SETTINGS_TABS.includes(tabName) ? tabName : 'general';
+        settingsNavBtns.forEach(btn => btn.classList.toggle('is-active', btn.dataset.settingsTab === target));
+        SETTINGS_TABS.forEach(name => {
+            const pane = document.getElementById(`settings-pane-${name}`);
+            if (pane) pane.classList.toggle('is-active', name === target);
+        });
     }
 
     function populateSettingsForm(prefs) {
@@ -1786,9 +2001,33 @@
         document.querySelectorAll('.settings-theme-card').forEach(c => {
             c.classList.toggle('is-active', c.dataset.settingsTheme === settingsSelectedTheme);
         });
+
+        // General
+        const startup = prefs.startupBehavior || state.startupBehavior || (prefs.restoreSession === false ? 'welcome' : 'restore');
+        if (setStartupBehavior) setStartupBehavior.value = startup;
+        if (setSidebarOpenEl) setSidebarOpenEl.checked = typeof prefs.sidebarOpen === 'boolean' ? prefs.sidebarOpen : state.sidebarOpen;
+        if (setDefaultExt) setDefaultExt.value = prefs.defaultFileExtension || state.defaultFileExtension || '.md';
+        const autoSaveOn = typeof prefs.autoSave === 'boolean' ? prefs.autoSave : state.autoSave;
+        if (setAutoSave) setAutoSave.checked = autoSaveOn;
+        if (setAutoSaveDelayRow) setAutoSaveDelayRow.classList.toggle('hidden', !autoSaveOn);
+        if (setAutoSaveDelay) setAutoSaveDelay.value = String(prefs.autoSaveDelay || state.autoSaveDelay || 2);
+        if (setLineEnding) setLineEnding.value = prefs.lineEnding || state.lineEnding || 'preserve';
+        if (setExternalChange) setExternalChange.value = prefs.externalChangeBehavior || state.externalChangeBehavior || 'auto';
+
+        // Appearance & Typography
+        if (setFollowSystem) {
+            const follow = Boolean(prefs.followSystemAppearance);
+            setFollowSystem.checked = follow;
+            if (setAutoThemePair) setAutoThemePair.classList.toggle('hidden', !follow);
+        }
+        if (setLightTheme) setLightTheme.value = prefs.preferredLightTheme || state.preferredLightTheme || 'github';
+        if (setDarkTheme) setDarkTheme.value = prefs.preferredDarkTheme || state.preferredDarkTheme || 'carbon';
         const px = Math.round((prefs.zoom || state.zoom || 1.0) * 16);
         if (setFontSlider) setFontSlider.value = String(px);
         if (setFontVal) setFontVal.textContent = `${px} px`;
+        const lh = Number(prefs.lineHeight || state.lineHeight || 1.68);
+        if (setLineHeightSlider) setLineHeightSlider.value = String(lh);
+        if (setLineHeightVal) setLineHeightVal.textContent = lh.toFixed(2);
         if (setPageWidth) {
             const w = String(prefs.pageWidth || state.pageWidth || '860');
             const oldCustom = setPageWidth.querySelector('option[data-custom-width="1"]');
@@ -1804,18 +2043,33 @@
                 setPageWidth.value = w;
             }
         }
+        setFontSelector(setBodyFontPreset, setBodyFontCustom, BODY_FONT_PRESETS, prefs.bodyFont !== undefined ? prefs.bodyFont : state.bodyFont);
+        setFontSelector(setCodeFontPreset, setCodeFontCustom, CODE_FONT_PRESETS, prefs.codeFont !== undefined ? prefs.codeFont : state.codeFont);
+        if (setShowCodeLineNum) setShowCodeLineNum.checked = prefs.showCodeLineNumbers !== undefined ? Boolean(prefs.showCodeLineNumbers) : state.showCodeLineNumbers;
+        if (setShowStatusStats) setShowStatusStats.checked = prefs.showStatusBarStats !== undefined ? Boolean(prefs.showStatusBarStats) : state.showStatusBarStats;
+        if (setCustomCSS) setCustomCSS.value = typeof prefs.customCSS === 'string' ? prefs.customCSS : (state.customCSS || '');
+
+        // Editor
         if (setDefaultReadOnly) setDefaultReadOnly.checked = Boolean(prefs.defaultReadOnly);
-        if (setSidebarOpenEl) setSidebarOpenEl.checked = typeof prefs.sidebarOpen === 'boolean' ? prefs.sidebarOpen : state.sidebarOpen;
-        if (setFollowSystem) {
-            const follow = Boolean(prefs.followSystemAppearance);
-            setFollowSystem.checked = follow;
-            if (setAutoThemePair) setAutoThemePair.classList.toggle('hidden', !follow);
-        }
-        if (setLightTheme) setLightTheme.value = prefs.preferredLightTheme || state.preferredLightTheme || 'github';
-        if (setDarkTheme) setDarkTheme.value = prefs.preferredDarkTheme || state.preferredDarkTheme || 'carbon';
-        if (setRestoreSession) {
-            setRestoreSession.checked = typeof prefs.restoreSession === 'boolean' ? prefs.restoreSession : state.restoreSession;
-        }
+        if (setAutoPair) setAutoPair.checked = prefs.autoPairBrackets !== undefined ? Boolean(prefs.autoPairBrackets) : state.autoPairBrackets;
+        if (setTabSize) setTabSize.value = String(prefs.tabSize || state.tabSize || 4);
+        if (setBulletMarker) setBulletMarker.value = prefs.bulletMarker || state.bulletMarker || '-';
+        if (setSpellcheck) setSpellcheck.checked = prefs.spellcheck !== undefined ? Boolean(prefs.spellcheck) : state.spellcheck;
+        if (setCodeWrap) setCodeWrap.checked = prefs.codeBlockWrap !== undefined ? Boolean(prefs.codeBlockWrap) : state.codeBlockWrap;
+        if (setDefaultCodeLang) setDefaultCodeLang.value = typeof prefs.defaultCodeLang === 'string' ? prefs.defaultCodeLang : (state.defaultCodeLang || '');
+        if (setSoftBreak) setSoftBreak.checked = prefs.softBreakAsBr !== undefined ? Boolean(prefs.softBreakAsBr) : state.softBreakAsBr;
+        if (setEnableEmoji) setEnableEmoji.checked = prefs.enableEmoji !== undefined ? Boolean(prefs.enableEmoji) : state.enableEmoji;
+
+        // Image & Export
+        const imgAct = prefs.imageInsertAction || state.imageInsertAction || 'copy_assets';
+        if (setImageAction) setImageAction.value = imgAct;
+        if (setImageCustomRow) setImageCustomRow.classList.toggle('hidden', imgAct !== 'copy_custom');
+        if (setImageCustomFolder) setImageCustomFolder.value = prefs.imageCustomFolder || state.imageCustomFolder || 'assets';
+        if (setEncodeImagePath) setEncodeImagePath.checked = prefs.encodeImagePath !== undefined ? Boolean(prefs.encodeImagePath) : state.encodeImagePath;
+        if (setPdfForceLight) setPdfForceLight.checked = prefs.pdfForceLightTheme !== undefined ? Boolean(prefs.pdfForceLightTheme) : state.pdfForceLightTheme;
+        if (setPdfPageSize) setPdfPageSize.value = prefs.pdfPageSize || state.pdfPageSize || 'A4';
+        if (setPdfMargin) setPdfMargin.value = prefs.pdfMargin || state.pdfMargin || 'normal';
+        if (setHtmlEmbedImages) setHtmlEmbedImages.checked = prefs.htmlEmbedImages !== undefined ? Boolean(prefs.htmlEmbedImages) : state.htmlEmbedImages;
 
         const tr = prefs.translation || state.translationConfig;
         if (tr) {
@@ -1872,6 +2126,22 @@
         }
     }
 
+    function captureAppearancePreviewSnapshot() {
+        return {
+            theme: state.theme,
+            followSystemAppearance: state.followSystemAppearance,
+            zoom: state.zoom,
+            pageWidth: state.pageWidth,
+            lineHeight: state.lineHeight,
+            bodyFont: state.bodyFont,
+            codeFont: state.codeFont,
+            showCodeLineNumbers: state.showCodeLineNumbers,
+            showStatusBarStats: state.showStatusBarStats,
+            customCSS: state.customCSS,
+            codeBlockWrap: state.codeBlockWrap
+        };
+    }
+
     function openSettings(tabName = 'general') {
         closePopovers();
         if (selectionToolbar) selectionToolbar.hide();
@@ -1884,25 +2154,11 @@
             setAskTestStatus.textContent = '';
             setAskTestStatus.className = 'settings-test-status';
         }
-        settingsPreviewBackup = {
-            theme: state.theme,
-            followSystemAppearance: state.followSystemAppearance,
-            zoom: state.zoom,
-            pageWidth: state.pageWidth
-        };
-        populateSettingsForm({
-            theme: state.theme,
-            followSystemAppearance: state.followSystemAppearance,
-            preferredLightTheme: state.preferredLightTheme,
-            preferredDarkTheme: state.preferredDarkTheme,
-            restoreSession: state.restoreSession,
-            zoom: state.zoom,
-            pageWidth: state.pageWidth,
-            sidebarOpen: state.sidebarOpen,
-            defaultReadOnly: state.defaultReadOnly,
+        settingsPreviewBackup = captureAppearancePreviewSnapshot();
+        populateSettingsForm(Object.assign({}, state, {
             translation: state.translationConfig,
             ask: state.askConfig
-        });
+        }));
         settingsOverlay.classList.remove('hidden');
         sendToNative('getSettings');
     }
@@ -1914,8 +2170,21 @@
             applyTheme(settingsPreviewBackup.theme, false, true);
             applyZoom(settingsPreviewBackup.zoom, false);
             applyPageWidth(settingsPreviewBackup.pageWidth, false);
+            applyTypographyAndCSS(Object.assign({}, state, settingsPreviewBackup));
         }
         settingsPreviewBackup = null;
+    }
+
+    function previewAppearanceFromForm() {
+        applyTypographyAndCSS(Object.assign({}, state, {
+            lineHeight: setLineHeightSlider ? Number(setLineHeightSlider.value) : state.lineHeight,
+            bodyFont: readFontSelector(setBodyFontPreset, setBodyFontCustom),
+            codeFont: readFontSelector(setCodeFontPreset, setCodeFontCustom),
+            showCodeLineNumbers: setShowCodeLineNum ? setShowCodeLineNum.checked : state.showCodeLineNumbers,
+            showStatusBarStats: setShowStatusStats ? setShowStatusStats.checked : state.showStatusBarStats,
+            customCSS: setCustomCSS ? setCustomCSS.value : state.customCSS,
+            codeBlockWrap: setCodeWrap ? setCodeWrap.checked : state.codeBlockWrap
+        }));
     }
 
     settingsNavBtns.forEach(btn => {
@@ -1947,6 +2216,70 @@
     }
     if (setPageWidth) {
         setPageWidth.addEventListener('change', () => applyPageWidth(setPageWidth.value, false));
+    }
+    if (setLineHeightSlider) {
+        setLineHeightSlider.addEventListener('input', () => {
+            const val = Number(setLineHeightSlider.value) || 1.68;
+            if (setLineHeightVal) setLineHeightVal.textContent = val.toFixed(2);
+            previewAppearanceFromForm();
+        });
+    }
+    if (setBodyFontPreset && setBodyFontCustom) {
+        setBodyFontPreset.addEventListener('change', () => {
+            setBodyFontCustom.classList.toggle('hidden', setBodyFontPreset.value !== '__custom__');
+            if (setBodyFontPreset.value === '__custom__') setBodyFontCustom.focus();
+            previewAppearanceFromForm();
+        });
+        setBodyFontCustom.addEventListener('input', previewAppearanceFromForm);
+    }
+    if (setCodeFontPreset && setCodeFontCustom) {
+        setCodeFontPreset.addEventListener('change', () => {
+            setCodeFontCustom.classList.toggle('hidden', setCodeFontPreset.value !== '__custom__');
+            if (setCodeFontPreset.value === '__custom__') setCodeFontCustom.focus();
+            previewAppearanceFromForm();
+        });
+        setCodeFontCustom.addEventListener('input', previewAppearanceFromForm);
+    }
+    if (setShowCodeLineNum) setShowCodeLineNum.addEventListener('change', previewAppearanceFromForm);
+    if (setShowStatusStats) setShowStatusStats.addEventListener('change', previewAppearanceFromForm);
+    if (setCodeWrap) setCodeWrap.addEventListener('change', previewAppearanceFromForm);
+    if (setCustomCSS) setCustomCSS.addEventListener('input', previewAppearanceFromForm);
+    if (btnClearCustomCSS && setCustomCSS) {
+        btnClearCustomCSS.addEventListener('click', () => {
+            setCustomCSS.value = '';
+            previewAppearanceFromForm();
+        });
+    }
+    if (setAutoSave && setAutoSaveDelayRow) {
+        setAutoSave.addEventListener('change', () => {
+            setAutoSaveDelayRow.classList.toggle('hidden', !setAutoSave.checked);
+        });
+    }
+    if (setImageAction && setImageCustomRow) {
+        setImageAction.addEventListener('change', () => {
+            setImageCustomRow.classList.toggle('hidden', setImageAction.value !== 'copy_custom');
+        });
+    }
+    if (btnExportConfig) btnExportConfig.addEventListener('click', () => sendToNative('exportSettingsConfig'));
+    if (btnImportConfig) btnImportConfig.addEventListener('click', () => sendToNative('importSettingsConfig'));
+    if (btnOpenDataDir) btnOpenDataDir.addEventListener('click', () => sendToNative('openDataDirectory'));
+    if (btnResetPrefs) btnResetPrefs.addEventListener('click', () => sendToNative('resetPreferences'));
+    if (btnCheckUpdates) {
+        btnCheckUpdates.addEventListener('click', () => {
+            if (setUpdateStatus) {
+                setUpdateStatus.textContent = '正在检查 GitHub Releases…';
+                setUpdateStatus.className = 'settings-test-status';
+            }
+            if (btnDownloadUpdate) btnDownloadUpdate.classList.add('hidden');
+            sendToNative('checkForUpdates');
+        });
+    }
+    if (btnDownloadUpdate) {
+        btnDownloadUpdate.addEventListener('click', () => {
+            if (lastUpdateUrl) {
+                sendToNative('openLink', { href: lastUpdateUrl, baseDir: '' });
+            }
+        });
     }
     if (btnToggleKeyVis && setTransApiKey) {
         btnToggleKeyVis.addEventListener('click', () => {
@@ -2082,17 +2415,45 @@
         const nextTables = setTransTables ? setTransTables.checked : true;
         const nextTransModel = readModelSelector(setTransModelSelect, setTransModelCustom);
         const nextAskModel = readModelSelector(setAskModelSelect, setAskModelCustom);
+        const nextStartup = setStartupBehavior ? setStartupBehavior.value : state.startupBehavior;
 
-        sendToNative('saveSettings', {
+        const savePayload = {
             theme: settingsSelectedTheme,
             followSystemAppearance: setFollowSystem ? setFollowSystem.checked : state.followSystemAppearance,
             preferredLightTheme: setLightTheme ? setLightTheme.value : state.preferredLightTheme,
             preferredDarkTheme: setDarkTheme ? setDarkTheme.value : state.preferredDarkTheme,
-            restoreSession: setRestoreSession ? setRestoreSession.checked : state.restoreSession,
+            startupBehavior: nextStartup,
+            restoreSession: nextStartup === 'restore',
+            autoSave: setAutoSave ? setAutoSave.checked : state.autoSave,
+            autoSaveDelay: Number(setAutoSaveDelay ? setAutoSaveDelay.value : state.autoSaveDelay) || 2,
+            lineEnding: setLineEnding ? setLineEnding.value : state.lineEnding,
+            defaultFileExtension: setDefaultExt ? setDefaultExt.value : state.defaultFileExtension,
+            externalChangeBehavior: setExternalChange ? setExternalChange.value : state.externalChangeBehavior,
             zoom: Number(setFontSlider ? setFontSlider.value : 16) / 16,
+            lineHeight: Number(setLineHeightSlider ? setLineHeightSlider.value : state.lineHeight) || 1.68,
             pageWidth: setPageWidth ? setPageWidth.value : state.pageWidth,
+            bodyFont: readFontSelector(setBodyFontPreset, setBodyFontCustom),
+            codeFont: readFontSelector(setCodeFontPreset, setCodeFontCustom),
+            showCodeLineNumbers: setShowCodeLineNum ? setShowCodeLineNum.checked : state.showCodeLineNumbers,
+            showStatusBarStats: setShowStatusStats ? setShowStatusStats.checked : state.showStatusBarStats,
+            customCSS: setCustomCSS ? setCustomCSS.value : state.customCSS,
             sidebarOpen: setSidebarOpenEl ? setSidebarOpenEl.checked : state.sidebarOpen,
             defaultReadOnly: setDefaultReadOnly ? setDefaultReadOnly.checked : false,
+            autoPairBrackets: setAutoPair ? setAutoPair.checked : state.autoPairBrackets,
+            tabSize: Number(setTabSize ? setTabSize.value : state.tabSize) === 2 ? 2 : 4,
+            bulletMarker: setBulletMarker ? setBulletMarker.value : state.bulletMarker,
+            spellcheck: setSpellcheck ? setSpellcheck.checked : state.spellcheck,
+            codeBlockWrap: setCodeWrap ? setCodeWrap.checked : state.codeBlockWrap,
+            defaultCodeLang: setDefaultCodeLang ? setDefaultCodeLang.value.trim() : state.defaultCodeLang,
+            softBreakAsBr: setSoftBreak ? setSoftBreak.checked : state.softBreakAsBr,
+            enableEmoji: setEnableEmoji ? setEnableEmoji.checked : state.enableEmoji,
+            imageInsertAction: setImageAction ? setImageAction.value : state.imageInsertAction,
+            imageCustomFolder: setImageCustomFolder ? setImageCustomFolder.value.trim() : state.imageCustomFolder,
+            encodeImagePath: setEncodeImagePath ? setEncodeImagePath.checked : state.encodeImagePath,
+            pdfForceLightTheme: setPdfForceLight ? setPdfForceLight.checked : state.pdfForceLightTheme,
+            pdfPageSize: setPdfPageSize ? setPdfPageSize.value : state.pdfPageSize,
+            pdfMargin: setPdfMargin ? setPdfMargin.value : state.pdfMargin,
+            htmlEmbedImages: setHtmlEmbedImages ? setHtmlEmbedImages.checked : state.htmlEmbedImages,
             translation: {
                 apiKey: setTransApiKey ? setTransApiKey.value.trim() : '',
                 clearApiKey: settingsClearKeyFlag,
@@ -2112,7 +2473,17 @@
                 systemPrompt: setAskPrompt ? setAskPrompt.value.trim() : '',
                 includeContext: setAskContext ? setAskContext.checked : true
             }
-        });
+        };
+
+        const prevSoftBreak = state.softBreakAsBr;
+        const prevEmoji = state.enableEmoji;
+        syncStateFromPrefs(savePayload);
+        applyTypographyAndCSS(state);
+        if (prevSoftBreak !== state.softBreakAsBr || prevEmoji !== state.enableEmoji) {
+            editor.loadMarkdown(editor.getMarkdown(), !state.dirty);
+        }
+
+        sendToNative('saveSettings', savePayload);
         closeSettings(true);
 
         if (bilingual) {
@@ -2247,7 +2618,141 @@
         });
     }
 
+    // ==================== Shortcuts Reference Modal ====================
+    const shortcutsOverlay = document.getElementById('shortcuts-overlay');
+    const shortcutsFilterInput = document.getElementById('shortcuts-filter-input');
+    const shortcutsList = document.getElementById('shortcuts-list');
+    const btnShortcutsClose = document.getElementById('btn-shortcuts-close');
+
+    const SHORTCUT_GROUPS = [
+        {
+            title: '文件与标签页',
+            items: [
+                { label: '新建标签页', kbd: '⌘T' },
+                { label: '新建窗口', kbd: '⌘N' },
+                { label: '打开文件...', kbd: '⌘O' },
+                { label: '打开文件夹...', kbd: '⌥⌘O' },
+                { label: '快速打开文件', kbd: '⌘⇧O' },
+                { label: '保存文档', kbd: '⌘S' },
+                { label: '另存为...', kbd: '⌘⇧S' },
+                { label: '关闭标签页', kbd: '⌘W' },
+                { label: '切换到下一个标签页', kbd: '⌃Tab / ⌘⇧]' },
+                { label: '切换到上一个标签页', kbd: '⌃⇧Tab / ⌘⇧[' }
+            ]
+        },
+        {
+            title: '视图与外观',
+            items: [
+                { label: '切换左侧边栏', kbd: '⌘⇧L' },
+                { label: '切换只读阅读模式', kbd: '⌘⇧R' },
+                { label: '切换源代码模式', kbd: '⌘/' },
+                { label: '切换专注模式', kbd: 'F8' },
+                { label: '切换打字机模式', kbd: 'F9' },
+                { label: '放大 / 缩小字号', kbd: '⌘+ / ⌘-' },
+                { label: '重置字号（16px）', kbd: '⌥⌘0' },
+                { label: '打开应用设置', kbd: '⌘,' }
+            ]
+        },
+        {
+            title: '编辑与格式',
+            items: [
+                { label: '加粗 / 倾斜 / 下划线', kbd: '⌘B / ⌘I / ⌘U' },
+                { label: '删除线 / 文本高亮', kbd: '⌘⇧X / ⌘⇧H' },
+                { label: '行内代码 / 插入链接', kbd: '⌘` / ⌘K' },
+                { label: '设置 1–6 级标题', kbd: '⌘1 .. ⌘6' },
+                { label: '恢复为普通段落', kbd: '⌘0' },
+                { label: '粘贴剪贴板截图为本地图片', kbd: '⌘V (剪贴板图片)' }
+            ]
+        },
+        {
+            title: '搜索与 AI 辅助',
+            items: [
+                { label: '文内查找', kbd: '⌘F' },
+                { label: '文内查找并替换', kbd: '⌥⌘F' },
+                { label: '在文件夹中全文搜索', kbd: '⌘⇧F' },
+                { label: '翻译当前选中文本', kbd: '⌥T' },
+                { label: 'AI 询问选中内容', kbd: '⌥A' },
+                { label: '开关沉浸式双语对照', kbd: '⌃⌘T' }
+            ]
+        }
+    ];
+
+    function renderShortcutsList(filterText) {
+        if (!shortcutsList) return;
+        const q = (filterText || '').trim().toLowerCase();
+        shortcutsList.innerHTML = '';
+        let matchedCount = 0;
+
+        for (const group of SHORTCUT_GROUPS) {
+            const visibleItems = group.items.filter(item => {
+                if (!q) return true;
+                const kbdStr = formatShortcutText(item.kbd).toLowerCase();
+                return item.label.toLowerCase().includes(q) || kbdStr.includes(q);
+            });
+            if (visibleItems.length === 0) continue;
+            matchedCount += visibleItems.length;
+
+            const h = document.createElement('div');
+            h.className = 'shortcut-group-title';
+            h.textContent = group.title;
+            shortcutsList.appendChild(h);
+
+            for (const item of visibleItems) {
+                const row = document.createElement('div');
+                row.className = 'shortcut-row';
+                const labelEl = document.createElement('span');
+                labelEl.className = 'shortcut-label';
+                labelEl.textContent = item.label;
+                const kbdEl = document.createElement('kbd');
+                kbdEl.className = 'shortcut-kbd';
+                kbdEl.textContent = formatShortcutText(item.kbd);
+                row.appendChild(labelEl);
+                row.appendChild(kbdEl);
+                shortcutsList.appendChild(row);
+            }
+        }
+
+        if (matchedCount === 0) {
+            shortcutsList.innerHTML = '<div class="sidebar-empty">没有匹配的快捷键</div>';
+        }
+    }
+
+    function openShortcutsModal() {
+        if (!shortcutsOverlay) return;
+        closePopovers();
+        if (selectionToolbar) selectionToolbar.hide();
+        if (shortcutsFilterInput) shortcutsFilterInput.value = '';
+        renderShortcutsList('');
+        shortcutsOverlay.classList.remove('hidden');
+        if (shortcutsFilterInput) setTimeout(() => shortcutsFilterInput.focus(), 20);
+    }
+
+    function closeShortcutsModal() {
+        if (shortcutsOverlay) shortcutsOverlay.classList.add('hidden');
+    }
+
+    if (btnShortcutsClose) btnShortcutsClose.addEventListener('click', closeShortcutsModal);
+    if (shortcutsOverlay) {
+        shortcutsOverlay.addEventListener('click', (e) => {
+            if (e.target === shortcutsOverlay) closeShortcutsModal();
+        });
+    }
+    if (shortcutsFilterInput) {
+        shortcutsFilterInput.addEventListener('input', () => renderShortcutsList(shortcutsFilterInput.value));
+    }
+    if (btnOpenShortcuts) {
+        btnOpenShortcuts.addEventListener('click', () => {
+            closeSettings(false);
+            openShortcutsModal();
+        });
+    }
+
     document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && shortcutsOverlay && !shortcutsOverlay.classList.contains('hidden')) {
+            e.preventDefault();
+            closeShortcutsModal();
+            return;
+        }
         if (e.key === 'Escape' && el.lightboxOverlay && !el.lightboxOverlay.classList.contains('hidden')) {
             e.preventDefault();
             closeLightbox();
@@ -2386,6 +2891,8 @@
         }
     });
 
+    let printRestoreTheme = null;
+
     // ==================== Public API Called from Native Swift ====================
     global.JuiceApp = {
         setTabs(tabs) {
@@ -2439,8 +2946,22 @@
             }
         },
 
-        prepareForPrint() {
+        prepareForPrint(opts) {
+            if (opts && opts.forceLightTheme && DARK_THEMES.has(state.theme)) {
+                printRestoreTheme = state.theme;
+                const light = THEME_LABELS[opts.lightTheme] ? opts.lightTheme : (state.preferredLightTheme || 'github');
+                document.documentElement.setAttribute('data-theme', light);
+            } else {
+                printRestoreTheme = null;
+            }
             return editor.prepareForPrint();
+        },
+
+        finishPrint() {
+            if (printRestoreTheme) {
+                document.documentElement.setAttribute('data-theme', printRestoreTheme);
+                printRestoreTheme = null;
+            }
         },
 
         getTabSnapshot() {
@@ -2462,20 +2983,30 @@
 
         receiveSettings(prefs) {
             if (!prefs) return;
-            if (typeof prefs.followSystemAppearance === 'boolean') state.followSystemAppearance = prefs.followSystemAppearance;
-            if (prefs.preferredLightTheme) state.preferredLightTheme = prefs.preferredLightTheme;
-            if (prefs.preferredDarkTheme) state.preferredDarkTheme = prefs.preferredDarkTheme;
-            if (typeof prefs.restoreSession === 'boolean') state.restoreSession = prefs.restoreSession;
-            if (typeof prefs.defaultReadOnly === 'boolean') state.defaultReadOnly = prefs.defaultReadOnly;
-            if (prefs.translation) {
-                state.translationConfig = Object.assign({}, state.translationConfig, prefs.translation);
-                if (bilingual) bilingual.setTranslateTables(state.translationConfig.translateTables);
-            }
-            if (prefs.ask) {
-                state.askConfig = Object.assign({}, state.askConfig, prefs.ask);
-            }
+            syncStateFromPrefs(prefs);
             if (!settingsOverlay.classList.contains('hidden')) {
                 populateSettingsForm(prefs);
+            }
+        },
+
+        receiveUpdateCheckResult(res) {
+            if (!setUpdateStatus || !res) return;
+            if (!res.ok) {
+                lastUpdateUrl = '';
+                setUpdateStatus.textContent = res.message || '检查更新失败';
+                setUpdateStatus.className = 'settings-test-status is-err';
+                if (btnDownloadUpdate) btnDownloadUpdate.classList.add('hidden');
+                return;
+            }
+            lastUpdateUrl = res.url || '';
+            if (res.hasUpdate) {
+                setUpdateStatus.textContent = `发现新版本 ${res.latestVersion}（当前 v${res.currentVersion}）`;
+                setUpdateStatus.className = 'settings-test-status is-ok';
+                if (btnDownloadUpdate) btnDownloadUpdate.classList.toggle('hidden', !lastUpdateUrl);
+            } else {
+                setUpdateStatus.textContent = `已是最新版本（v${res.currentVersion}）`;
+                setUpdateStatus.className = 'settings-test-status is-ok';
+                if (btnDownloadUpdate) btnDownloadUpdate.classList.add('hidden');
             }
         },
 
@@ -2589,12 +3120,9 @@
 
         applyPreferences(prefs) {
             if (!prefs) return;
-            if (typeof prefs.followSystemAppearance === 'boolean') {
-                state.followSystemAppearance = prefs.followSystemAppearance;
-            }
-            if (prefs.preferredLightTheme) state.preferredLightTheme = prefs.preferredLightTheme;
-            if (prefs.preferredDarkTheme) state.preferredDarkTheme = prefs.preferredDarkTheme;
-            if (typeof prefs.restoreSession === 'boolean') state.restoreSession = prefs.restoreSession;
+            const prevSoftBreak = state.softBreakAsBr;
+            const prevEmoji = state.enableEmoji;
+            syncStateFromPrefs(prefs);
             if (prefs.theme) applyTheme(prefs.theme, false, true);
             if (prefs.zoom) applyZoom(prefs.zoom, false);
             if (prefs.pageWidth) applyPageWidth(prefs.pageWidth, false);
@@ -2603,17 +3131,17 @@
                 document.documentElement.style.setProperty('--sidebar-width', prefs.sidebarWidth + 'px');
             }
             if (typeof prefs.defaultReadOnly === 'boolean') {
-                state.defaultReadOnly = prefs.defaultReadOnly;
                 if (!state.initialPrefsApplied && prefs.defaultReadOnly) {
                     setReadOnlySilent(true);
                 }
             }
-            if (prefs.translation) {
-                state.translationConfig = Object.assign({}, state.translationConfig, prefs.translation);
-                if (bilingual) bilingual.setTranslateTables(state.translationConfig.translateTables);
+            applyTypographyAndCSS(state);
+            if (state.initialPrefsApplied && (prevSoftBreak !== state.softBreakAsBr || prevEmoji !== state.enableEmoji)) {
+                editor.loadMarkdown(editor.getMarkdown(), !state.dirty);
             }
-            if (prefs.ask) {
-                state.askConfig = Object.assign({}, state.askConfig, prefs.ask);
+            if (!settingsOverlay.classList.contains('hidden')) {
+                settingsPreviewBackup = captureAppearancePreviewSnapshot();
+                populateSettingsForm(prefs);
             }
             state.initialPrefsApplied = true;
         },
@@ -2621,6 +3149,7 @@
         execCommand(cmd, arg) {
             switch (cmd) {
                 case 'openSettings': openSettings(arg || 'general'); break;
+                case 'showShortcuts': openShortcutsModal(); break;
                 case 'toggleBilingualMode': toggleBilingualMode(); break;
                 case 'toggleSidebar': setSidebarOpen(!state.sidebarOpen); break;
                 case 'showFiles': setSidebarOpen(true); setSidebarTab('files'); break;
@@ -2649,7 +3178,11 @@
                     showToast('已复制全文 Markdown');
                     break;
                 case 'copyAsHtml': {
-                    const res = global.CarbonMarkdown.renderDocument(editor.getMarkdown(), { resolveAssetUrl });
+                    const res = global.CarbonMarkdown.renderDocument(editor.getMarkdown(), {
+                        resolveAssetUrl,
+                        softBreakAsBr: state.softBreakAsBr,
+                        enableEmoji: state.enableEmoji
+                    });
                     editor._copyText(res.html);
                     showToast('已复制渲染后的 HTML');
                     break;
@@ -2664,7 +3197,11 @@
 
         exportStandaloneHTML() {
             const md = editor.getMarkdown();
-            const res = global.CarbonMarkdown.renderDocument(md, { resolveAssetUrl: u => u });
+            const res = global.CarbonMarkdown.renderDocument(md, {
+                resolveAssetUrl: u => u,
+                softBreakAsBr: state.softBreakAsBr,
+                enableEmoji: state.enableEmoji
+            });
             const computed = getComputedStyle(document.documentElement);
             const vars = [
                 '--bg-color', '--text-color', '--heading-color', '--muted-color',
@@ -2677,6 +3214,9 @@
                 '--hl-num', '--hl-com', '--hl-fn', '--hl-type', '--hl-attr', '--hl-tag', '--hl-meta'
             ].map(v => `${v}: ${computed.getPropertyValue(v).trim()};`).filter(line => !line.endsWith(': ;')).join('\n');
 
+            const wrapCss = state.codeBlockWrap ? 'pre, pre code { white-space: pre-wrap; word-break: break-word; }' : '';
+            const safeCustomCss = (state.customCSS || '').replace(/<\/style/gi, '<\\/style');
+            const customStyleTag = safeCustomCss.trim() ? `\n<style>\n${safeCustomCss}\n</style>` : '';
             const title = global.CarbonMarkdown.escapeHtml(state.title.replace(/\.md$/i, ''));
             return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -2695,6 +3235,7 @@ a { color: var(--accent-color); text-decoration: none; }
 code { font-family: var(--font-mono); font-size: 0.88em; background: var(--code-inline-bg); padding: 0.14em 0.36em; border-radius: 4px; }
 pre { background: var(--code-bg); border: 1px solid var(--code-border); border-radius: 6px; padding: 14px; overflow-x: auto; }
 pre code { background: transparent; padding: 0; }
+${wrapCss}
 blockquote { margin: 1em 0; padding: 0.3em 1.1em; border-left: 3.5px solid var(--blockquote-border); background: var(--blockquote-bg); color: var(--blockquote-text); }
 blockquote.md-callout { padding: 0.7em 1.1em; border-radius: 0 6px 6px 0; color: var(--text-color); }
 .md-callout-title { font-weight: 600; margin-bottom: 0.3em; display: flex; align-items: center; gap: 6px; }
@@ -2748,7 +3289,7 @@ hr { border: none; border-top: 1.5px solid var(--border-color); margin: 1.8em 0;
 .hl-type { color: var(--hl-type); }
 .hl-attr { color: var(--hl-attr); }
 .hl-tag { color: var(--hl-tag); }
-</style>
+</style>${customStyleTag}
 </head>
 <body><article>${res.html}</article></body>
 </html>`;

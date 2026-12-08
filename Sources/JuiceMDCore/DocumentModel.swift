@@ -4,6 +4,7 @@ public final class DocumentModel {
     public private(set) var fileURL: URL?
     public var content: String
     public var isDirty: Bool = false
+    public private(set) var detectedLineEnding: String = "\n"
 
     private var fileDescriptor: CInt = -1
     private var watchSource: DispatchSourceFileSystemObject?
@@ -35,24 +36,44 @@ public final class DocumentModel {
     }
 
     public func load(from url: URL) throws -> String {
-        let text = try Self.readText(from: url)
+        let rawText = try Self.readText(from: url)
+        self.detectedLineEnding = rawText.contains("\r\n") ? "\r\n" : "\n"
         self.fileURL = url
-        self.content = text
+        self.content = rawText
         self.isDirty = false
-        return text
+        return rawText
     }
 
-    public func save(content newContent: String, to targetURL: URL? = nil) throws -> URL {
+    public static func applyLineEnding(_ content: String, preference: String, original: String = "\n") -> String {
+        let normalized = content
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        switch preference.lowercased() {
+        case "crlf":
+            return normalized.replacingOccurrences(of: "\n", with: "\r\n")
+        case "lf":
+            return normalized
+        default: // "preserve"
+            if original == "\r\n" {
+                return normalized.replacingOccurrences(of: "\n", with: "\r\n")
+            }
+            return normalized
+        }
+    }
+
+    public func save(content newContent: String, to targetURL: URL? = nil, lineEnding: String = "preserve") throws -> URL {
         guard let dest = targetURL ?? self.fileURL else {
             throw NSError(domain: "JuiceMD", code: 1, userInfo: [NSLocalizedDescriptionKey: "未指定保存路径"])
         }
+        let formatted = Self.applyLineEnding(newContent, preference: lineEnding, original: self.detectedLineEnding)
         self.lastSelfSaveTime = Date()
-        guard let data = newContent.data(using: .utf8) else {
+        guard let data = formatted.data(using: .utf8) else {
             throw NSError(domain: "JuiceMD", code: 2, userInfo: [NSLocalizedDescriptionKey: "UTF-8 编码失败"])
         }
         try data.write(to: dest, options: .atomic)
         self.fileURL = dest
-        self.content = newContent
+        self.content = formatted
+        self.detectedLineEnding = formatted.contains("\r\n") ? "\r\n" : "\n"
         self.isDirty = false
         return dest
     }

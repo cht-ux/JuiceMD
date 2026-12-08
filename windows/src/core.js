@@ -17,6 +17,7 @@ class DocumentModel {
         this.filePath = filePath ? path.resolve(filePath) : null;
         this.content = content;
         this.isDirty = false;
+        this.detectedLineEnding = '\n';
         this._watcher = null;
         this._debounceTimer = null;
         this._lastSelfSaveTime = 0;
@@ -59,30 +60,41 @@ class DocumentModel {
     load(filePath) {
         const target = path.resolve(filePath);
         const text = DocumentModel.readText(target);
+        this.detectedLineEnding = text.includes('\r\n') ? '\r\n' : '\n';
         this.filePath = target;
         this.content = text;
         this.isDirty = false;
         return text;
     }
 
-    save(newContent, targetPath = null) {
+    static applyLineEnding(content, preference = 'preserve', original = '\n') {
+        const normalized = String(content || '').replace(/\r\n?/g, '\n');
+        const pref = String(preference || 'preserve').toLowerCase();
+        if (pref === 'crlf') return normalized.replace(/\n/g, '\r\n');
+        if (pref === 'lf') return normalized;
+        return original === '\r\n' ? normalized.replace(/\n/g, '\r\n') : normalized;
+    }
+
+    save(newContent, targetPath = null, lineEnding = 'preserve') {
         const dest = targetPath ? path.resolve(targetPath) : this.filePath;
         if (!dest) {
             throw new Error('未指定保存路径');
         }
+        const formatted = DocumentModel.applyLineEnding(newContent, lineEnding, this.detectedLineEnding);
         this._lastSelfSaveTime = Date.now();
         const dir = path.dirname(dest);
         fs.mkdirSync(dir, { recursive: true });
         const tmp = path.join(dir, `.juicemd-${process.pid}-${Date.now()}.tmp`);
         try {
-            fs.writeFileSync(tmp, newContent, 'utf8');
+            fs.writeFileSync(tmp, formatted, 'utf8');
             fs.renameSync(tmp, dest);
         } catch {
             try { fs.unlinkSync(tmp); } catch {}
-            fs.writeFileSync(dest, newContent, 'utf8');
+            fs.writeFileSync(dest, formatted, 'utf8');
         }
         this.filePath = dest;
-        this.content = newContent;
+        this.content = formatted;
+        this.detectedLineEnding = formatted.includes('\r\n') ? '\r\n' : '\n';
         this.isDirty = false;
         return dest;
     }
@@ -401,11 +413,12 @@ class WorkspaceModel {
         return dirs.concat(files);
     }
 
-    static createMarkdownFile(dirPath, name) {
+    static createMarkdownFile(dirPath, name, defaultExtension = '.md') {
+        const ext = String(defaultExtension || '').toLowerCase() === '.markdown' ? '.markdown' : '.md';
         let clean = String(name || '').trim();
-        if (!clean) clean = '新建文档.md';
+        if (!clean) clean = `新建文档${ext}`;
         if (!clean.toLowerCase().endsWith('.md') && !clean.toLowerCase().endsWith('.markdown')) {
-            clean += '.md';
+            clean += ext;
         }
         const target = path.join(dirPath, clean);
         if (!fs.existsSync(target)) {
@@ -878,6 +891,177 @@ const AskPromptBuilder = {
     }
 };
 
+const MediaExportUtils = {
+    mimeMap: {
+        png: 'image/png',
+        jpg: 'image/jpeg',
+        jpeg: 'image/jpeg',
+        gif: 'image/gif',
+        webp: 'image/webp',
+        svg: 'image/svg+xml',
+        bmp: 'image/bmp',
+        ico: 'image/x-icon',
+        avif: 'image/avif'
+    },
+
+    compareVersions(lhs, rhs) {
+        const parse = (raw) => String(raw || '0')
+            .trim()
+            .replace(/^[vV]/, '')
+            .split('-')[0]
+            .split('.')
+            .map(n => parseInt(n, 10) || 0);
+        const a = parse(lhs);
+        const b = parse(rhs);
+        const maxLen = Math.max(a.length, b.length);
+        for (let i = 0; i < maxLen; i++) {
+            const va = i < a.length ? a[i] : 0;
+            const vb = i < b.length ? b[i] : 0;
+            if (va > vb) return 1;
+            if (va < vb) return -1;
+        }
+        return 0;
+    },
+
+    isNewerVersion(latest, current) {
+        return MediaExportUtils.compareVersions(latest, current) > 0;
+    },
+
+    sanitizeRelativeSubfolder(customFolder) {
+        const clean = String(customFolder || '')
+            .trim()
+            .replace(/\\/g, '/')
+            .replace(/^\/+|\/+$/g, '');
+        if (!clean || clean.includes('..')) return 'assets';
+        return clean;
+    },
+
+    targetAssetDirectory(baseDir, documentTitle, action, customFolder = 'assets') {
+        if (!baseDir) return null;
+        let relPrefix = 'assets';
+        if (action === 'copy_filename_assets') {
+            const stem = path.basename(String(documentTitle || 'document'), path.extname(String(documentTitle || '')));
+            relPrefix = `${stem.trim() || 'document'}.assets`;
+        } else if (action === 'copy_custom') {
+            relPrefix = MediaExportUtils.sanitizeRelativeSubfolder(customFolder);
+        }
+        return {
+            dirPath: path.resolve(baseDir, relPrefix),
+            relPrefix
+        };
+    },
+
+    formatAssetPath(rawRelativePath, encodePath = false) {
+        if (!encodePath) return rawRelativePath;
+        return String(rawRelativePath || '')
+            .split('/')
+            .map(seg => encodeURIComponent(seg))
+            .join('/');
+    },
+
+    _uniqueDest(dirPath, fileName) {
+        const ext = path.extname(fileName);
+        const stem = path.basename(fileName, ext);
+        let candidateName = fileName;
+        let candidatePath = path.join(dirPath, candidateName);
+        let counter = 1;
+        while (fs.existsSync(candidatePath)) {
+            candidateName = ext ? `${stem}-${counter}${ext}` : `${stem}-${counter}`;
+            candidatePath = path.join(dirPath, candidateName);
+            counter += 1;
+        }
+        return { filePath: candidatePath, name: candidateName };
+    },
+
+    saveImageData(buffer, ext, docBaseDir, docTitle, action, customFolder = 'assets', encodePath = false) {
+        const target = MediaExportUtils.targetAssetDirectory(docBaseDir, docTitle, action, customFolder);
+        if (!target) {
+            throw new Error('未指定有效的文档保存目录');
+        }
+        fs.mkdirSync(target.dirPath, { recursive: true });
+        let safeExt = String(ext || 'png').toLowerCase().replace(/jpeg/, 'jpg');
+        if (!safeExt) safeExt = 'png';
+        const d = new Date();
+        const pad = n => String(n).padStart(2, '0');
+        const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+        const suffix = crypto.randomUUID().slice(0, 4);
+        const baseName = `image-${stamp}-${suffix}.${safeExt}`;
+        const unique = MediaExportUtils._uniqueDest(target.dirPath, baseName);
+        fs.writeFileSync(unique.filePath, buffer);
+        const rel = `${target.relPrefix}/${unique.name}`;
+        return MediaExportUtils.formatAssetPath(rel, encodePath);
+    },
+
+    copyOrReferenceImage(sourcePath, docBaseDir, docTitle, action, customFolder = 'assets', encodePath = false) {
+        const stdSource = path.resolve(sourcePath);
+        if (!docBaseDir) {
+            return MediaExportUtils.formatAssetPath(stdSource.split(path.sep).join('/'), encodePath);
+        }
+        const stdBase = path.resolve(docBaseDir);
+        const normBase = normalizePathForCompare(stdBase);
+        const normSrc = normalizePathForCompare(stdSource);
+        const normPrefix = normBase.endsWith(path.sep) ? normBase : normBase + path.sep;
+
+        if (action === 'relative' || !String(action || '').startsWith('copy_')) {
+            if (normSrc.startsWith(normPrefix)) {
+                const rel = path.relative(stdBase, stdSource).split(path.sep).join('/');
+                return MediaExportUtils.formatAssetPath(rel, encodePath);
+            }
+            return MediaExportUtils.formatAssetPath(stdSource.split(path.sep).join('/'), encodePath);
+        }
+
+        const target = MediaExportUtils.targetAssetDirectory(docBaseDir, docTitle, action, customFolder);
+        if (!target) {
+            return MediaExportUtils.formatAssetPath(stdSource.split(path.sep).join('/'), encodePath);
+        }
+        const normTarget = normalizePathForCompare(target.dirPath);
+        const normTargetPrefix = normTarget.endsWith(path.sep) ? normTarget : normTarget + path.sep;
+        if (normSrc.startsWith(normTargetPrefix)) {
+            const subRel = path.relative(target.dirPath, stdSource).split(path.sep).join('/');
+            return MediaExportUtils.formatAssetPath(`${target.relPrefix}/${subRel}`, encodePath);
+        }
+
+        fs.mkdirSync(target.dirPath, { recursive: true });
+        const unique = MediaExportUtils._uniqueDest(target.dirPath, path.basename(stdSource));
+        fs.copyFileSync(stdSource, unique.filePath);
+        return MediaExportUtils.formatAssetPath(`${target.relPrefix}/${unique.name}`, encodePath);
+    },
+
+    embedLocalImagesInHTML(html, baseDir) {
+        const maxEmbedBytes = 10 * 1024 * 1024;
+        return String(html || '').replace(/(<img\b[^>]*\bsrc=)(["'])([^"']+)\2/gi, (full, prefix, quote, src) => {
+            const low = String(src || '').trim().toLowerCase();
+            if (/^(https?:|data:|blob:)/.test(low)) return full;
+
+            let resolvedPath = null;
+            if (low.startsWith('juicemd-local://')) {
+                try {
+                    const u = new URL(src);
+                    const rawSrc = u.searchParams.get('src') || '';
+                    const rawBase = u.searchParams.get('base') || baseDir || '';
+                    resolvedPath = DocumentModel.resolveLocalAssetURL(rawSrc, rawBase);
+                } catch {
+                    resolvedPath = null;
+                }
+            } else {
+                resolvedPath = DocumentModel.resolveLocalAssetURL(src, baseDir || '');
+            }
+
+            if (!resolvedPath) return full;
+            try {
+                const stat = fs.statSync(resolvedPath);
+                if (!stat.isFile() || stat.size > maxEmbedBytes) return full;
+                const data = fs.readFileSync(resolvedPath);
+                const ext = path.extname(resolvedPath).replace(/^\./, '').toLowerCase();
+                const mime = MediaExportUtils.mimeMap[ext] || 'application/octet-stream';
+                return `${prefix}${quote}data:${mime};base64,${data.toString('base64')}${quote}`;
+            } catch {
+                return full;
+            }
+        });
+    }
+};
+
 module.exports = {
     normalizePathForCompare,
     DocumentModel,
@@ -885,6 +1069,7 @@ module.exports = {
     TabManager,
     WorkspaceModel,
     SessionStore,
+    MediaExportUtils,
     TranslationCache,
     TranslationPromptBuilder,
     AskPromptBuilder,

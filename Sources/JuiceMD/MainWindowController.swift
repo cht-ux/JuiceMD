@@ -13,6 +13,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
     private var isWebReady = false
     private var pendingLoads: [() -> Void] = []
     private var sessionSaveWorkItem: DispatchWorkItem?
+    private var autoSaveWorkItem: DispatchWorkItem?
     private var discardedUntitledIDs = Set<String>()
     private var pdfExportCompletion: ((Bool) -> Void)?
 
@@ -51,12 +52,28 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             workspace.setRoot(URL(fileURLWithPath: last))
         }
 
-        if initialFolderURL == nil, Preferences.shared.restoreSession {
-            restoreSessionOrFallback(additionalFileURL: initialFileURL)
-        } else if let file = initialFileURL {
-            openFile(at: file)
-        } else {
+        if initialFolderURL != nil {
             loadWelcomeOrEmpty()
+        } else if let file = initialFileURL {
+            if Preferences.shared.startupBehavior == "restore" {
+                restoreSessionOrFallback(additionalFileURL: file)
+            } else {
+                openFile(at: file)
+            }
+        } else {
+            switch Preferences.shared.startupBehavior {
+            case "restore":
+                restoreSessionOrFallback(additionalFileURL: nil)
+            case "blank":
+                let action: () -> Void = { [weak self] in
+                    guard let self else { return }
+                    _ = self.tabManager.newUntitledTab(content: "", isWelcomePlaceholder: false)
+                    self.pushActiveDocumentToWeb()
+                }
+                if isWebReady { action() } else { pendingLoads.append(action) }
+            default:
+                loadWelcomeOrEmpty()
+            }
         }
     }
 
@@ -244,6 +261,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
                     pushTabsToWeb()
                 }
                 scheduleSessionSave()
+                scheduleAutoSaveIfNeeded()
             }
 
         case "scrollChanged":
@@ -348,6 +366,24 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
 
         case "saveExportedFile":
             handleSaveExportedFile(payload)
+
+        case "savePastedImage":
+            handleSavePastedImage(payload)
+
+        case "exportSettingsConfig":
+            handleExportSettingsConfig()
+
+        case "importSettingsConfig":
+            handleImportSettingsConfig()
+
+        case "openDataDirectory":
+            handleOpenDataDirectory()
+
+        case "resetPreferences":
+            handleResetPreferences()
+
+        case "checkForUpdates":
+            checkForUpdates(silentIfLatest: false, showModal: false)
 
         case "openFolderDialog":
             openFolderDialog()
@@ -637,11 +673,28 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             }
             return
         }
-        if (try? tab.doc.load(from: url)) != nil {
-            if tab.id == tabManager.activeTabID {
-                pushActiveDocumentToWeb(restoreScroll: true)
-                execEditorCommand("showToast", arg: "已自动同步外部修改")
+        let applyReload: () -> Void = { [weak self] in
+            guard let self else { return }
+            if (try? tab.doc.load(from: url)) != nil {
+                if tab.id == self.tabManager.activeTabID {
+                    self.pushActiveDocumentToWeb(restoreScroll: true)
+                    self.execEditorCommand("showToast", arg: "已同步外部修改")
+                }
             }
+        }
+        if Preferences.shared.externalChangeBehavior == "prompt", let win = window {
+            let alert = NSAlert()
+            alert.messageText = "“\(tab.doc.title)”已被外部程序修改"
+            alert.informativeText = "是否重新加载磁盘上的最新内容？"
+            alert.addButton(withTitle: "重新加载")
+            alert.addButton(withTitle: "忽略")
+            alert.beginSheetModal(for: win) { resp in
+                if resp == .alertFirstButtonReturn {
+                    applyReload()
+                }
+            }
+        } else {
+            applyReload()
         }
     }
 
@@ -687,7 +740,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
 
             if !forceSaveAs, let existingURL = tab.doc.fileURL {
                 do {
-                    _ = try tab.doc.save(content: currentText, to: existingURL)
+                    _ = try tab.doc.save(content: currentText, to: existingURL, lineEnding: Preferences.shared.lineEnding)
                     tab.isWelcomePlaceholder = false
                     self.notifySaved(tab: tab, url: existingURL)
                     completion?(true)
@@ -699,8 +752,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             }
 
             let panel = NSSavePanel()
-            panel.nameFieldStringValue = tab.doc.title.hasSuffix(".md") ? tab.doc.title : "\(tab.doc.title).md"
-            panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText]
+            let ext = Preferences.shared.defaultFileExtension
+            let lowTitle = tab.doc.title.lowercased()
+            panel.nameFieldStringValue = (lowTitle.hasSuffix(".md") || lowTitle.hasSuffix(".markdown"))
+                ? tab.doc.title
+                : "\(tab.doc.title)\(ext)"
+            panel.allowedContentTypes = [UTType(filenameExtension: ext.trimmingCharacters(in: CharacterSet(charactersIn: "."))) ?? .plainText]
             if let root = self.workspace.rootURL {
                 panel.directoryURL = root
             }
@@ -710,7 +767,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
                     return
                 }
                 do {
-                    _ = try tab.doc.save(content: currentText, to: dest)
+                    _ = try tab.doc.save(content: currentText, to: dest, lineEnding: Preferences.shared.lineEnding)
                     tab.isWelcomePlaceholder = false
                     Preferences.shared.addRecentFile(dest.path)
                     let tabID = tab.id
@@ -753,6 +810,29 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
     }
 
     // MARK: - Export PDF, Export HTML & Print
+    private func configuredPrintInfo(baseDict: [NSPrintInfo.AttributeKey: Any] = [:]) -> NSPrintInfo {
+        let dict = NSMutableDictionary(dictionary: NSPrintInfo.shared.dictionary())
+        for (k, v) in baseDict { dict[k] = v }
+        let printInfo = NSPrintInfo(dictionary: (dict as? [NSPrintInfo.AttributeKey: Any]) ?? [:])
+        let marginPt: CGFloat = switch Preferences.shared.pdfMargin {
+        case "narrow": 18
+        case "wide": 54
+        default: 36
+        }
+        printInfo.topMargin = marginPt
+        printInfo.bottomMargin = marginPt
+        printInfo.leftMargin = marginPt
+        printInfo.rightMargin = marginPt
+        printInfo.isHorizontallyCentered = false
+        printInfo.isVerticallyCentered = false
+        if Preferences.shared.pdfPageSize == "Letter" {
+            printInfo.paperSize = NSSize(width: 612, height: 792)
+        } else {
+            printInfo.paperSize = NSSize(width: 595.28, height: 841.89)
+        }
+        return printInfo
+    }
+
     func exportPDF() {
         let panel = NSSavePanel()
         let stem = (activeTab.doc.title as NSString).deletingPathExtension
@@ -760,21 +840,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         panel.allowedContentTypes = [.pdf]
         panel.beginSheetModal(for: window!) { [weak self] resp in
             guard let self, resp == .OK, let dest = panel.url, self.window != nil else { return }
-            self.webView.evaluateJavaScript("window.JuiceApp ? window.JuiceApp.prepareForPrint() : true") { [weak self] _, _ in
+            let prepOpts: [String: Any] = [
+                "forceLightTheme": Preferences.shared.pdfForceLightTheme,
+                "lightTheme": Preferences.shared.preferredLightTheme
+            ]
+            self.webView.evaluateJavaScript("window.JuiceApp ? window.JuiceApp.prepareForPrint(\(self.jsonString(prepOpts))) : true") { [weak self] _, _ in
                 guard let self, let win = self.window else { return }
-                let dict = NSMutableDictionary(dictionary: NSPrintInfo.shared.dictionary())
-                dict[NSPrintInfo.AttributeKey.jobDisposition] = NSPrintInfo.JobDisposition.save
-                dict[NSPrintInfo.AttributeKey.jobSavingURL] = dest
-                let printInfo = NSPrintInfo(dictionary: (dict as? [NSPrintInfo.AttributeKey: Any]) ?? [:])
-                printInfo.topMargin = 36
-                printInfo.bottomMargin = 36
-                printInfo.leftMargin = 36
-                printInfo.rightMargin = 36
-                printInfo.isHorizontallyCentered = false
-                printInfo.isVerticallyCentered = false
+                let printInfo = self.configuredPrintInfo(baseDict: [
+                    .jobDisposition: NSPrintInfo.JobDisposition.save,
+                    .jobSavingURL: dest
+                ])
 
                 self.pdfExportCompletion = { [weak self] success in
                     guard let self else { return }
+                    self.callJS("window.JuiceApp && window.JuiceApp.finishPrint();")
                     if success {
                         self.execEditorCommand("showToast", arg: "已导出 PDF")
                     } else {
@@ -797,7 +876,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
 
     func exportHTML() {
         webView.evaluateJavaScript("window.JuiceApp ? window.JuiceApp.exportStandaloneHTML() : ''") { [weak self] result, _ in
-            guard let self, let html = result as? String, !html.isEmpty else { return }
+            guard let self, var html = result as? String, !html.isEmpty else { return }
+            if Preferences.shared.htmlEmbedImages {
+                html = MediaExportUtils.embedLocalImagesInHTML(html, baseDir: self.activeTab.doc.baseDirectoryPath)
+            }
+            let finalHTML = html
             let panel = NSSavePanel()
             let stem = (self.activeTab.doc.title as NSString).deletingPathExtension
             panel.nameFieldStringValue = "\(stem).html"
@@ -805,7 +888,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             panel.beginSheetModal(for: self.window!) { resp in
                 guard resp == .OK, let dest = panel.url else { return }
                 do {
-                    try html.write(to: dest, atomically: true, encoding: .utf8)
+                    try finalHTML.write(to: dest, atomically: true, encoding: .utf8)
                     self.execEditorCommand("showToast", arg: "已导出 HTML")
                 } catch {
                     self.showAlert(title: "导出 HTML 失败", message: error.localizedDescription)
@@ -815,17 +898,20 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
     }
 
     func printDocument() {
-        webView.evaluateJavaScript("window.JuiceApp ? window.JuiceApp.prepareForPrint() : true") { [weak self] _, _ in
+        let prepOpts: [String: Any] = [
+            "forceLightTheme": Preferences.shared.pdfForceLightTheme,
+            "lightTheme": Preferences.shared.preferredLightTheme
+        ]
+        webView.evaluateJavaScript("window.JuiceApp ? window.JuiceApp.prepareForPrint(\(jsonString(prepOpts))) : true") { [weak self] _, _ in
             guard let self, let win = self.window else { return }
-            let printInfo = NSPrintInfo.shared
-            printInfo.topMargin = 36
-            printInfo.bottomMargin = 36
-            printInfo.leftMargin = 36
-            printInfo.rightMargin = 36
+            let printInfo = self.configuredPrintInfo()
+            self.pdfExportCompletion = { [weak self] _ in
+                self?.callJS("window.JuiceApp && window.JuiceApp.finishPrint();")
+            }
             let op = self.webView.printOperation(with: printInfo)
             op.showsPrintPanel = true
             op.showsProgressPanel = true
-            op.runModal(for: win, delegate: nil, didRun: nil, contextInfo: nil)
+            op.runModal(for: win, delegate: self, didRun: #selector(self.pdfPrintOperationDidRun(_:success:contextInfo:)), contextInfo: nil)
         }
     }
 
@@ -868,10 +954,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             openFolderDialog()
             return
         }
-        promptInput(title: "新建 Markdown 文件", message: "将在 \(targetDir.lastPathComponent) 中创建文件：", defaultValue: "新文档.md") { [weak self] name in
+        let defaultName = "新文档\(Preferences.shared.defaultFileExtension)"
+        promptInput(title: "新建 Markdown 文件", message: "将在 \(targetDir.lastPathComponent) 中创建文件：", defaultValue: defaultName) { [weak self] name in
             guard let self else { return }
             do {
-                let created = try WorkspaceModel.createMarkdownFile(in: targetDir, name: name)
+                let created = try WorkspaceModel.createMarkdownFile(
+                    in: targetDir,
+                    name: name,
+                    defaultExtension: Preferences.shared.defaultFileExtension
+                )
                 self.pushWorkspaceToWeb()
                 self.openFile(at: created)
             } catch {
@@ -981,9 +1072,26 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             if WorkspaceModel.markdownExtensions.contains(ext) {
                 openFile(at: url)
             } else if Self.imageExtensions.contains(ext) {
-                let relativePath = makeRelativePath(to: url, fromBaseDir: activeTab.doc.baseDirectoryPath)
-                let alt = url.deletingPathExtension().lastPathComponent
-                execEditorCommand("insertImage", arg: ["alt": alt, "src": relativePath])
+                let baseDir = activeTab.doc.baseDirectoryPath.isEmpty
+                    ? (workspace.rootURL?.path ?? "")
+                    : activeTab.doc.baseDirectoryPath
+                do {
+                    let relativePath = try MediaExportUtils.copyOrReferenceImage(
+                        sourceURL: url,
+                        docBaseDir: baseDir,
+                        docTitle: activeTab.doc.title,
+                        action: Preferences.shared.imageInsertAction,
+                        customFolder: Preferences.shared.imageCustomFolder,
+                        encodePath: Preferences.shared.encodeImagePath
+                    )
+                    let alt = url.deletingPathExtension().lastPathComponent
+                    execEditorCommand("insertImage", arg: ["alt": alt, "src": relativePath])
+                    if Preferences.shared.imageInsertAction.hasPrefix("copy_") {
+                        pushWorkspaceToWeb()
+                    }
+                } catch {
+                    showAlert(title: "插入图片失败", message: error.localizedDescription)
+                }
             }
         }
     }
@@ -1051,6 +1159,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             }
         }
         nextPrompt()
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        flushAutoSaveNow()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -1122,26 +1234,51 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         applyWindowAppearance(for: effective)
         MenuBuilder.updateThemeCheckmarks(activeTheme: effective, followSystem: prefs.followSystemAppearance)
 
-        if let restoreSession = payload["restoreSession"] as? Bool {
+        if let startup = payload["startupBehavior"] as? String {
+            prefs.startupBehavior = startup
+        } else if let restoreSession = payload["restoreSession"] as? Bool {
             prefs.restoreSession = restoreSession
-            if !restoreSession {
-                sessionStore.clear()
-            } else {
-                scheduleSessionSave()
-            }
+            prefs.startupBehavior = restoreSession ? "restore" : "welcome"
         }
-        if let zoom = payload["zoom"] as? Double {
-            prefs.zoom = zoom
+        if prefs.startupBehavior != "restore" {
+            sessionStore.clear()
+        } else {
+            scheduleSessionSave()
         }
-        if let pageWidth = payload["pageWidth"] as? String {
-            prefs.pageWidth = pageWidth
-        }
-        if let sidebarOpen = payload["sidebarOpen"] as? Bool {
-            prefs.sidebarOpen = sidebarOpen
-        }
-        if let defaultReadOnly = payload["defaultReadOnly"] as? Bool {
-            prefs.defaultReadOnly = defaultReadOnly
-        }
+
+        if let v = payload["autoSave"] as? Bool { prefs.autoSave = v }
+        if let n = payload["autoSaveDelay"] as? NSNumber { prefs.autoSaveDelay = n.intValue }
+        if let v = payload["lineEnding"] as? String { prefs.lineEnding = v }
+        if let v = payload["defaultFileExtension"] as? String { prefs.defaultFileExtension = v }
+        if let v = payload["externalChangeBehavior"] as? String { prefs.externalChangeBehavior = v }
+
+        if let n = payload["zoom"] as? NSNumber { prefs.zoom = n.doubleValue }
+        if let n = payload["lineHeight"] as? NSNumber { prefs.lineHeight = n.doubleValue }
+        if let pageWidth = payload["pageWidth"] as? String { prefs.pageWidth = pageWidth }
+        if let v = payload["bodyFont"] as? String { prefs.bodyFont = v }
+        if let v = payload["codeFont"] as? String { prefs.codeFont = v }
+        if let v = payload["showCodeLineNumbers"] as? Bool { prefs.showCodeLineNumbers = v }
+        if let v = payload["showStatusBarStats"] as? Bool { prefs.showStatusBarStats = v }
+        if let v = payload["customCSS"] as? String { prefs.customCSS = v }
+
+        if let sidebarOpen = payload["sidebarOpen"] as? Bool { prefs.sidebarOpen = sidebarOpen }
+        if let defaultReadOnly = payload["defaultReadOnly"] as? Bool { prefs.defaultReadOnly = defaultReadOnly }
+        if let v = payload["autoPairBrackets"] as? Bool { prefs.autoPairBrackets = v }
+        if let n = payload["tabSize"] as? NSNumber { prefs.tabSize = n.intValue }
+        if let v = payload["bulletMarker"] as? String { prefs.bulletMarker = v }
+        if let v = payload["spellcheck"] as? Bool { prefs.spellcheck = v }
+        if let v = payload["codeBlockWrap"] as? Bool { prefs.codeBlockWrap = v }
+        if let v = payload["defaultCodeLang"] as? String { prefs.defaultCodeLang = v }
+        if let v = payload["softBreakAsBr"] as? Bool { prefs.softBreakAsBr = v }
+        if let v = payload["enableEmoji"] as? Bool { prefs.enableEmoji = v }
+
+        if let v = payload["imageInsertAction"] as? String { prefs.imageInsertAction = v }
+        if let v = payload["imageCustomFolder"] as? String { prefs.imageCustomFolder = v }
+        if let v = payload["encodeImagePath"] as? Bool { prefs.encodeImagePath = v }
+        if let v = payload["pdfForceLightTheme"] as? Bool { prefs.pdfForceLightTheme = v }
+        if let v = payload["pdfPageSize"] as? String { prefs.pdfPageSize = v }
+        if let v = payload["pdfMargin"] as? String { prefs.pdfMargin = v }
+        if let v = payload["htmlEmbedImages"] as? Bool { prefs.htmlEmbedImages = v }
         if let trans = payload["translation"] as? [String: Any] {
             if let clearKey = trans["clearApiKey"] as? Bool, clearKey {
                 SecretStore.shared.deepSeekAPIKey = ""
@@ -1553,5 +1690,207 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         }
 
         if isWebReady { action() } else { pendingLoads.append(action) }
+    }
+
+    // MARK: - Auto Save (v2.0)
+    func scheduleAutoSaveIfNeeded() {
+        autoSaveWorkItem?.cancel()
+        guard Preferences.shared.autoSave,
+              let current = tabManager.activeTab,
+              current.doc.fileURL != nil else { return }
+        let delay = TimeInterval(Preferences.shared.autoSaveDelay)
+        let item = DispatchWorkItem { [weak self] in
+            self?.flushAutoSaveNow()
+        }
+        autoSaveWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    func flushAutoSaveNow() {
+        autoSaveWorkItem?.cancel()
+        autoSaveWorkItem = nil
+        guard Preferences.shared.autoSave,
+              let current = tabManager.activeTab,
+              current.doc.isDirty,
+              let existingURL = current.doc.fileURL else { return }
+
+        if isWebReady {
+            webView.evaluateJavaScript("window.JuiceApp ? window.JuiceApp.getContent() : ''") { [weak self] res, _ in
+                guard let self, let text = res as? String else { return }
+                current.doc.content = text
+                if (try? current.doc.save(content: text, to: existingURL, lineEnding: Preferences.shared.lineEnding)) != nil {
+                    self.notifySaved(tab: current, url: existingURL)
+                }
+            }
+        }
+    }
+
+    // MARK: - Pasted Image Archive & Portable Config & Update Check (v2.0)
+    private func handleSavePastedImage(_ payload: [String: Any]) {
+        guard let b64 = payload["base64"] as? String,
+              let data = Data(base64Encoded: b64) else {
+            execEditorCommand("showToast", arg: "剪贴板图片解码失败")
+            return
+        }
+        let ext = (payload["ext"] as? String) ?? "png"
+        let baseDir = activeTab.doc.baseDirectoryPath.isEmpty
+            ? (workspace.rootURL?.path ?? "")
+            : activeTab.doc.baseDirectoryPath
+        guard !baseDir.isEmpty else {
+            execEditorCommand("showToast", arg: "请先保存文档或打开文件夹以存放粘贴的图片")
+            return
+        }
+        let action = Preferences.shared.imageInsertAction == "relative"
+            ? "copy_assets"
+            : Preferences.shared.imageInsertAction
+        do {
+            let relPath = try MediaExportUtils.saveImageData(
+                data,
+                ext: ext,
+                docBaseDir: baseDir,
+                docTitle: activeTab.doc.title,
+                action: action,
+                customFolder: Preferences.shared.imageCustomFolder,
+                encodePath: Preferences.shared.encodeImagePath
+            )
+            execEditorCommand("insertImage", arg: ["alt": "image", "src": relPath])
+            pushWorkspaceToWeb()
+        } catch {
+            showAlert(title: "保存粘贴图片失败", message: error.localizedDescription)
+        }
+    }
+
+    private func handleExportSettingsConfig() {
+        guard let win = window else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "juicemd-settings.json"
+        panel.allowedContentTypes = [.json]
+        panel.beginSheetModal(for: win) { [weak self] resp in
+            guard let self, resp == .OK, let dest = panel.url else { return }
+            do {
+                let data = try JSONSerialization.data(
+                    withJSONObject: Preferences.shared.exportPortableDictionary(),
+                    options: [.prettyPrinted, .sortedKeys]
+                )
+                try data.write(to: dest, options: .atomic)
+                self.execEditorCommand("showToast", arg: "已导出配置（不含敏感密钥）")
+            } catch {
+                self.showAlert(title: "导出配置失败", message: error.localizedDescription)
+            }
+        }
+    }
+
+    private func handleImportSettingsConfig() {
+        guard let win = window else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.json]
+        panel.beginSheetModal(for: win) { [weak self] resp in
+            guard let self, resp == .OK, let src = panel.url else { return }
+            do {
+                let data = try Data(contentsOf: src)
+                guard let dict = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    self.showAlert(title: "导入配置失败", message: "配置文件不是有效的 JSON 对象。")
+                    return
+                }
+                Preferences.shared.importPortableDictionary(dict)
+                let resolved = Preferences.shared.effectiveTheme(systemIsDark: AppDelegate.isSystemDarkMode)
+                self.applyWindowAppearance(for: resolved)
+                MenuBuilder.updateThemeCheckmarks(activeTheme: resolved, followSystem: Preferences.shared.followSystemAppearance)
+                self.pushSettingsToWeb()
+                self.callJS("window.JuiceApp && window.JuiceApp.applyPreferences(\(self.jsonString(Preferences.shared.toDictionary())));")
+                self.execEditorCommand("showToast", arg: "配置已导入并生效")
+            } catch {
+                self.showAlert(title: "导入配置失败", message: error.localizedDescription)
+            }
+        }
+    }
+
+    private func handleOpenDataDirectory() {
+        let fm = FileManager.default
+        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        let dir = appSupport.appendingPathComponent("JuiceMD", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(dir)
+    }
+
+    private func handleResetPreferences() {
+        guard let win = window else { return }
+        let alert = NSAlert()
+        alert.messageText = "恢复默认设置？"
+        alert.informativeText = "将重置除 API Key 外的全部外观、编辑与导出配置，此操作不可撤销。"
+        alert.addButton(withTitle: "恢复默认")
+        alert.addButton(withTitle: "取消")
+        alert.beginSheetModal(for: win) { [weak self] resp in
+            guard let self, resp == .alertFirstButtonReturn else { return }
+            Preferences.shared.resetToDefaults()
+            let resolved = Preferences.shared.effectiveTheme(systemIsDark: AppDelegate.isSystemDarkMode)
+            self.applyWindowAppearance(for: resolved)
+            MenuBuilder.updateThemeCheckmarks(activeTheme: resolved, followSystem: Preferences.shared.followSystemAppearance)
+            self.pushSettingsToWeb()
+            self.callJS("window.JuiceApp && window.JuiceApp.applyPreferences(\(self.jsonString(Preferences.shared.toDictionary())));")
+            self.execEditorCommand("showToast", arg: "已恢复默认设置（API Key 已保留）")
+        }
+    }
+
+    func checkForUpdates(silentIfLatest: Bool = false, showModal: Bool = false) {
+        let currentVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.0.0"
+        guard let url = URL(string: "https://api.github.com/repos/cht-ux/JuiceMD/releases/latest") else { return }
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("JuiceMD/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let (data, resp) = try await URLSession.shared.data(for: req)
+                guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                      let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let tagName = json["tag_name"] as? String else {
+                    let msg = "暂时无法获取最新版本信息"
+                    self.callJS("window.JuiceApp && window.JuiceApp.receiveUpdateCheckResult(\(self.jsonString(["ok": false, "message": msg])));")
+                    if showModal { self.showAlert(title: "检查更新失败", message: msg) }
+                    return
+                }
+                let htmlURL = (json["html_url"] as? String) ?? "https://github.com/cht-ux/JuiceMD/releases"
+                let notes = (json["body"] as? String) ?? ""
+                let hasUpdate = MediaExportUtils.isNewerVersion(latest: tagName, current: currentVersion)
+                let payload: [String: Any] = [
+                    "ok": true,
+                    "hasUpdate": hasUpdate,
+                    "currentVersion": currentVersion,
+                    "latestVersion": tagName,
+                    "url": htmlURL,
+                    "notes": String(notes.prefix(600))
+                ]
+                self.callJS("window.JuiceApp && window.JuiceApp.receiveUpdateCheckResult(\(self.jsonString(payload)));")
+
+                if showModal {
+                    if hasUpdate, let win = self.window {
+                        let alert = NSAlert()
+                        alert.messageText = "发现新版本 \(tagName)"
+                        alert.informativeText = "当前版本为 v\(currentVersion)。是否前往 GitHub Releases 页面下载最新版？"
+                        alert.addButton(withTitle: "前往下载")
+                        alert.addButton(withTitle: "稍后")
+                        alert.beginSheetModal(for: win) { r in
+                            if r == .alertFirstButtonReturn, let link = URL(string: htmlURL) {
+                                NSWorkspace.shared.open(link)
+                            }
+                        }
+                    } else if !silentIfLatest {
+                        self.showAlert(title: "已是最新版本", message: "当前 JuiceMD v\(currentVersion) 已是公开发布的最新版本。")
+                    }
+                }
+            } catch {
+                let msg = error.localizedDescription
+                self.callJS("window.JuiceApp && window.JuiceApp.receiveUpdateCheckResult(\(self.jsonString(["ok": false, "message": msg])));")
+                if showModal {
+                    self.showAlert(title: "检查更新失败", message: msg)
+                }
+            }
+        }
     }
 }

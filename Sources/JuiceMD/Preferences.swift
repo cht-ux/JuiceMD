@@ -21,6 +21,41 @@ final class Preferences {
         static let lastFolderPath = "juicemd.lastFolderPath"
         static let recentFiles = "juicemd.recentFiles"
 
+        // General (v2.0)
+        static let startupBehavior = "juicemd.startupBehavior"
+        static let autoSave = "juicemd.autoSave"
+        static let autoSaveDelay = "juicemd.autoSaveDelay"
+        static let lineEnding = "juicemd.lineEnding"
+        static let defaultFileExtension = "juicemd.defaultFileExtension"
+        static let externalChangeBehavior = "juicemd.externalChangeBehavior"
+
+        // Appearance & Typography (v2.0)
+        static let lineHeight = "juicemd.lineHeight"
+        static let bodyFont = "juicemd.bodyFont"
+        static let codeFont = "juicemd.codeFont"
+        static let showCodeLineNumbers = "juicemd.showCodeLineNumbers"
+        static let showStatusBarStats = "juicemd.showStatusBarStats"
+        static let customCSS = "juicemd.customCSS"
+
+        // Editor (v2.0)
+        static let autoPairBrackets = "juicemd.autoPairBrackets"
+        static let tabSize = "juicemd.tabSize"
+        static let bulletMarker = "juicemd.bulletMarker"
+        static let spellcheck = "juicemd.spellcheck"
+        static let codeBlockWrap = "juicemd.codeBlockWrap"
+        static let defaultCodeLang = "juicemd.defaultCodeLang"
+        static let softBreakAsBr = "juicemd.softBreakAsBr"
+        static let enableEmoji = "juicemd.enableEmoji"
+
+        // Image & Export (v2.0)
+        static let imageInsertAction = "juicemd.imageInsertAction"
+        static let imageCustomFolder = "juicemd.imageCustomFolder"
+        static let encodeImagePath = "juicemd.encodeImagePath"
+        static let pdfForceLightTheme = "juicemd.pdfForceLightTheme"
+        static let pdfPageSize = "juicemd.pdfPageSize"
+        static let pdfMargin = "juicemd.pdfMargin"
+        static let htmlEmbedImages = "juicemd.htmlEmbedImages"
+
         // Translation settings
         static let translationBaseURL = "juicemd.translation.baseURL"
         static let translationModel = "juicemd.translation.model"
@@ -284,6 +319,354 @@ final class Preferences {
         recentFiles = list
     }
 
+    // MARK: - General (v2.0)
+    var startupBehavior: String {
+        get {
+            if let v = defaults.string(forKey: Keys.startupBehavior),
+               ["restore", "blank", "welcome"].contains(v) {
+                return v
+            }
+            return restoreSession ? "restore" : "welcome"
+        }
+        set {
+            let clean = ["restore", "blank", "welcome"].contains(newValue) ? newValue : "restore"
+            defaults.set(clean, forKey: Keys.startupBehavior)
+            defaults.set(clean == "restore", forKey: Keys.restoreSession)
+        }
+    }
+
+    var autoSave: Bool {
+        get { defaults.bool(forKey: Keys.autoSave) }
+        set { defaults.set(newValue, forKey: Keys.autoSave) }
+    }
+
+    var autoSaveDelay: Int {
+        get {
+            let v = defaults.integer(forKey: Keys.autoSaveDelay)
+            return (1...30).contains(v) ? v : 2
+        }
+        set { defaults.set(max(1, min(30, newValue)), forKey: Keys.autoSaveDelay) }
+    }
+
+    var lineEnding: String {
+        get {
+            let v = defaults.string(forKey: Keys.lineEnding) ?? "preserve"
+            return ["preserve", "lf", "crlf"].contains(v) ? v : "preserve"
+        }
+        set { defaults.set(["preserve", "lf", "crlf"].contains(newValue) ? newValue : "preserve", forKey: Keys.lineEnding) }
+    }
+
+    var defaultFileExtension: String {
+        get {
+            let v = defaults.string(forKey: Keys.defaultFileExtension) ?? ".md"
+            return v == ".markdown" ? ".markdown" : ".md"
+        }
+        set { defaults.set(newValue == ".markdown" ? ".markdown" : ".md", forKey: Keys.defaultFileExtension) }
+    }
+
+    var externalChangeBehavior: String {
+        get {
+            let v = defaults.string(forKey: Keys.externalChangeBehavior) ?? "auto"
+            return ["auto", "prompt"].contains(v) ? v : "auto"
+        }
+        set { defaults.set(["auto", "prompt"].contains(newValue) ? newValue : "auto", forKey: Keys.externalChangeBehavior) }
+    }
+
+    // MARK: - Appearance & Typography (v2.0)
+    var lineHeight: Double {
+        get {
+            let v = defaults.double(forKey: Keys.lineHeight)
+            return (1.3...2.3).contains(v) ? v : 1.68
+        }
+        set {
+            let clamped = max(1.3, min(2.3, (newValue * 100).rounded() / 100))
+            defaults.set(clamped, forKey: Keys.lineHeight)
+        }
+    }
+
+    var bodyFont: String {
+        get { defaults.string(forKey: Keys.bodyFont) ?? "" }
+        set { defaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.bodyFont) }
+    }
+
+    var codeFont: String {
+        get { defaults.string(forKey: Keys.codeFont) ?? "" }
+        set { defaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.codeFont) }
+    }
+
+    var showCodeLineNumbers: Bool {
+        get {
+            if defaults.object(forKey: Keys.showCodeLineNumbers) == nil { return true }
+            return defaults.bool(forKey: Keys.showCodeLineNumbers)
+        }
+        set { defaults.set(newValue, forKey: Keys.showCodeLineNumbers) }
+    }
+
+    var showStatusBarStats: Bool {
+        get {
+            if defaults.object(forKey: Keys.showStatusBarStats) == nil { return true }
+            return defaults.bool(forKey: Keys.showStatusBarStats)
+        }
+        set { defaults.set(newValue, forKey: Keys.showStatusBarStats) }
+    }
+
+    var customCSS: String {
+        get { defaults.string(forKey: Keys.customCSS) ?? "" }
+        set { defaults.set(newValue, forKey: Keys.customCSS) }
+    }
+
+    // MARK: - Editor (v2.0)
+    var autoPairBrackets: Bool {
+        get {
+            if defaults.object(forKey: Keys.autoPairBrackets) == nil { return true }
+            return defaults.bool(forKey: Keys.autoPairBrackets)
+        }
+        set { defaults.set(newValue, forKey: Keys.autoPairBrackets) }
+    }
+
+    var tabSize: Int {
+        get {
+            let v = defaults.integer(forKey: Keys.tabSize)
+            return v == 2 ? 2 : 4
+        }
+        set { defaults.set(newValue == 2 ? 2 : 4, forKey: Keys.tabSize) }
+    }
+
+    var bulletMarker: String {
+        get {
+            let v = defaults.string(forKey: Keys.bulletMarker) ?? "-"
+            return ["-", "*", "+"].contains(v) ? v : "-"
+        }
+        set { defaults.set(["-", "*", "+"].contains(newValue) ? newValue : "-", forKey: Keys.bulletMarker) }
+    }
+
+    var spellcheck: Bool {
+        get { defaults.bool(forKey: Keys.spellcheck) }
+        set { defaults.set(newValue, forKey: Keys.spellcheck) }
+    }
+
+    var codeBlockWrap: Bool {
+        get { defaults.bool(forKey: Keys.codeBlockWrap) }
+        set { defaults.set(newValue, forKey: Keys.codeBlockWrap) }
+    }
+
+    var defaultCodeLang: String {
+        get { defaults.string(forKey: Keys.defaultCodeLang) ?? "" }
+        set { defaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.defaultCodeLang) }
+    }
+
+    var softBreakAsBr: Bool {
+        get {
+            if defaults.object(forKey: Keys.softBreakAsBr) == nil { return true }
+            return defaults.bool(forKey: Keys.softBreakAsBr)
+        }
+        set { defaults.set(newValue, forKey: Keys.softBreakAsBr) }
+    }
+
+    var enableEmoji: Bool {
+        get {
+            if defaults.object(forKey: Keys.enableEmoji) == nil { return true }
+            return defaults.bool(forKey: Keys.enableEmoji)
+        }
+        set { defaults.set(newValue, forKey: Keys.enableEmoji) }
+    }
+
+    // MARK: - Image & Export (v2.0)
+    var imageInsertAction: String {
+        get {
+            let v = defaults.string(forKey: Keys.imageInsertAction) ?? "copy_assets"
+            return ["copy_assets", "copy_filename_assets", "relative", "copy_custom"].contains(v) ? v : "copy_assets"
+        }
+        set {
+            let clean = ["copy_assets", "copy_filename_assets", "relative", "copy_custom"].contains(newValue) ? newValue : "copy_assets"
+            defaults.set(clean, forKey: Keys.imageInsertAction)
+        }
+    }
+
+    var imageCustomFolder: String {
+        get {
+            let v = defaults.string(forKey: Keys.imageCustomFolder) ?? "assets"
+            return v.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "assets" : v
+        }
+        set {
+            let clean = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            defaults.set(clean.isEmpty ? "assets" : clean, forKey: Keys.imageCustomFolder)
+        }
+    }
+
+    var encodeImagePath: Bool {
+        get { defaults.bool(forKey: Keys.encodeImagePath) }
+        set { defaults.set(newValue, forKey: Keys.encodeImagePath) }
+    }
+
+    var pdfForceLightTheme: Bool {
+        get {
+            if defaults.object(forKey: Keys.pdfForceLightTheme) == nil { return true }
+            return defaults.bool(forKey: Keys.pdfForceLightTheme)
+        }
+        set { defaults.set(newValue, forKey: Keys.pdfForceLightTheme) }
+    }
+
+    var pdfPageSize: String {
+        get {
+            let v = defaults.string(forKey: Keys.pdfPageSize) ?? "A4"
+            return v == "Letter" ? "Letter" : "A4"
+        }
+        set { defaults.set(newValue == "Letter" ? "Letter" : "A4", forKey: Keys.pdfPageSize) }
+    }
+
+    var pdfMargin: String {
+        get {
+            let v = defaults.string(forKey: Keys.pdfMargin) ?? "normal"
+            return ["narrow", "normal", "wide"].contains(v) ? v : "normal"
+        }
+        set { defaults.set(["narrow", "normal", "wide"].contains(newValue) ? newValue : "normal", forKey: Keys.pdfMargin) }
+    }
+
+    var htmlEmbedImages: Bool {
+        get {
+            if defaults.object(forKey: Keys.htmlEmbedImages) == nil { return true }
+            return defaults.bool(forKey: Keys.htmlEmbedImages)
+        }
+        set { defaults.set(newValue, forKey: Keys.htmlEmbedImages) }
+    }
+
+    // MARK: - Portable Export / Import / Reset
+    func exportPortableDictionary() -> [String: Any] {
+        return [
+            "schema": "juicemd-config-v2",
+            "theme": theme,
+            "followSystemAppearance": followSystemAppearance,
+            "preferredLightTheme": preferredLightTheme,
+            "preferredDarkTheme": preferredDarkTheme,
+            "restoreSession": restoreSession,
+            "startupBehavior": startupBehavior,
+            "autoSave": autoSave,
+            "autoSaveDelay": autoSaveDelay,
+            "lineEnding": lineEnding,
+            "defaultFileExtension": defaultFileExtension,
+            "externalChangeBehavior": externalChangeBehavior,
+            "zoom": zoom,
+            "lineHeight": lineHeight,
+            "pageWidth": pageWidth,
+            "bodyFont": bodyFont,
+            "codeFont": codeFont,
+            "showCodeLineNumbers": showCodeLineNumbers,
+            "showStatusBarStats": showStatusBarStats,
+            "customCSS": customCSS,
+            "sidebarOpen": sidebarOpen,
+            "sidebarWidth": sidebarWidth,
+            "defaultReadOnly": defaultReadOnly,
+            "autoPairBrackets": autoPairBrackets,
+            "tabSize": tabSize,
+            "bulletMarker": bulletMarker,
+            "spellcheck": spellcheck,
+            "codeBlockWrap": codeBlockWrap,
+            "defaultCodeLang": defaultCodeLang,
+            "softBreakAsBr": softBreakAsBr,
+            "enableEmoji": enableEmoji,
+            "imageInsertAction": imageInsertAction,
+            "imageCustomFolder": imageCustomFolder,
+            "encodeImagePath": encodeImagePath,
+            "pdfForceLightTheme": pdfForceLightTheme,
+            "pdfPageSize": pdfPageSize,
+            "pdfMargin": pdfMargin,
+            "htmlEmbedImages": htmlEmbedImages,
+            "translation": [
+                "baseURL": translationBaseURL,
+                "model": translationModel,
+                "targetLang": translationTargetLang,
+                "style": translationStyle,
+                "customPrompt": translationCustomPrompt,
+                "translateTables": bilingualTranslateTables
+            ],
+            "ask": [
+                "reuseTranslationKey": askReuseTranslationKey,
+                "baseURL": askBaseURL,
+                "model": askModel,
+                "systemPrompt": askSystemPrompt,
+                "includeContext": askIncludeContext
+            ]
+        ]
+    }
+
+    func importPortableDictionary(_ dict: [String: Any]) {
+        if let v = dict["followSystemAppearance"] as? Bool { followSystemAppearance = v }
+        if let v = dict["preferredLightTheme"] as? String { preferredLightTheme = v }
+        if let v = dict["preferredDarkTheme"] as? String { preferredDarkTheme = v }
+        if let v = dict["theme"] as? String, !followSystemAppearance { recordThemeSelection(v) }
+        if let v = dict["restoreSession"] as? Bool { restoreSession = v }
+        if let v = dict["startupBehavior"] as? String { startupBehavior = v }
+        if let v = dict["autoSave"] as? Bool { autoSave = v }
+        if let n = dict["autoSaveDelay"] as? NSNumber { autoSaveDelay = n.intValue }
+        if let v = dict["lineEnding"] as? String { lineEnding = v }
+        if let v = dict["defaultFileExtension"] as? String { defaultFileExtension = v }
+        if let v = dict["externalChangeBehavior"] as? String { externalChangeBehavior = v }
+        if let n = dict["zoom"] as? NSNumber { zoom = n.doubleValue }
+        if let n = dict["lineHeight"] as? NSNumber { lineHeight = n.doubleValue }
+        if let v = dict["pageWidth"] as? String { pageWidth = v }
+        if let v = dict["bodyFont"] as? String { bodyFont = v }
+        if let v = dict["codeFont"] as? String { codeFont = v }
+        if let v = dict["showCodeLineNumbers"] as? Bool { showCodeLineNumbers = v }
+        if let v = dict["showStatusBarStats"] as? Bool { showStatusBarStats = v }
+        if let v = dict["customCSS"] as? String { customCSS = v }
+        if let v = dict["sidebarOpen"] as? Bool { sidebarOpen = v }
+        if let n = dict["sidebarWidth"] as? NSNumber { sidebarWidth = n.intValue }
+        if let v = dict["defaultReadOnly"] as? Bool { defaultReadOnly = v }
+        if let v = dict["autoPairBrackets"] as? Bool { autoPairBrackets = v }
+        if let n = dict["tabSize"] as? NSNumber { tabSize = n.intValue }
+        if let v = dict["bulletMarker"] as? String { bulletMarker = v }
+        if let v = dict["spellcheck"] as? Bool { spellcheck = v }
+        if let v = dict["codeBlockWrap"] as? Bool { codeBlockWrap = v }
+        if let v = dict["defaultCodeLang"] as? String { defaultCodeLang = v }
+        if let v = dict["softBreakAsBr"] as? Bool { softBreakAsBr = v }
+        if let v = dict["enableEmoji"] as? Bool { enableEmoji = v }
+        if let v = dict["imageInsertAction"] as? String { imageInsertAction = v }
+        if let v = dict["imageCustomFolder"] as? String { imageCustomFolder = v }
+        if let v = dict["encodeImagePath"] as? Bool { encodeImagePath = v }
+        if let v = dict["pdfForceLightTheme"] as? Bool { pdfForceLightTheme = v }
+        if let v = dict["pdfPageSize"] as? String { pdfPageSize = v }
+        if let v = dict["pdfMargin"] as? String { pdfMargin = v }
+        if let v = dict["htmlEmbedImages"] as? Bool { htmlEmbedImages = v }
+
+        if let tr = dict["translation"] as? [String: Any] {
+            if let v = tr["baseURL"] as? String { translationBaseURL = v }
+            if let v = tr["model"] as? String { translationModel = v }
+            if let v = tr["targetLang"] as? String { translationTargetLang = v }
+            if let v = tr["style"] as? String { translationStyle = v }
+            if let v = tr["customPrompt"] as? String { translationCustomPrompt = v }
+            if let v = tr["translateTables"] as? Bool { bilingualTranslateTables = v }
+        }
+        if let ak = dict["ask"] as? [String: Any] {
+            if let v = ak["reuseTranslationKey"] as? Bool { askReuseTranslationKey = v }
+            if let v = ak["baseURL"] as? String { askBaseURL = v }
+            if let v = ak["model"] as? String { askModel = v }
+            if let v = ak["systemPrompt"] as? String { askSystemPrompt = v }
+            if let v = ak["includeContext"] as? Bool { askIncludeContext = v }
+        }
+    }
+
+    func resetToDefaults() {
+        let allPortableKeys = [
+            Keys.theme, Keys.followSystemAppearance, Keys.preferredLightTheme, Keys.preferredDarkTheme,
+            Keys.restoreSession, Keys.zoom, Keys.pageWidth, Keys.sidebarOpen, Keys.sidebarWidth,
+            Keys.defaultReadOnly, Keys.startupBehavior, Keys.autoSave, Keys.autoSaveDelay,
+            Keys.lineEnding, Keys.defaultFileExtension, Keys.externalChangeBehavior,
+            Keys.lineHeight, Keys.bodyFont, Keys.codeFont, Keys.showCodeLineNumbers,
+            Keys.showStatusBarStats, Keys.customCSS, Keys.autoPairBrackets, Keys.tabSize,
+            Keys.bulletMarker, Keys.spellcheck, Keys.codeBlockWrap, Keys.defaultCodeLang,
+            Keys.softBreakAsBr, Keys.enableEmoji, Keys.imageInsertAction, Keys.imageCustomFolder,
+            Keys.encodeImagePath, Keys.pdfForceLightTheme, Keys.pdfPageSize, Keys.pdfMargin,
+            Keys.htmlEmbedImages, Keys.translationBaseURL, Keys.translationModel,
+            Keys.translationTargetLang, Keys.translationStyle, Keys.translationCustomPrompt,
+            Keys.bilingualTranslateTables, Keys.askReuseTranslationKey, Keys.askBaseURL,
+            Keys.askModel, Keys.askSystemPrompt, Keys.askIncludeContext
+        ]
+        for k in allPortableKeys {
+            defaults.removeObject(forKey: k)
+        }
+    }
+
     @MainActor
     func toDictionary() -> [String: Any] {
         return [
@@ -292,11 +675,38 @@ final class Preferences {
             "preferredLightTheme": preferredLightTheme,
             "preferredDarkTheme": preferredDarkTheme,
             "restoreSession": restoreSession,
+            "startupBehavior": startupBehavior,
+            "autoSave": autoSave,
+            "autoSaveDelay": autoSaveDelay,
+            "lineEnding": lineEnding,
+            "defaultFileExtension": defaultFileExtension,
+            "externalChangeBehavior": externalChangeBehavior,
             "zoom": zoom,
+            "lineHeight": lineHeight,
             "pageWidth": pageWidth,
+            "bodyFont": bodyFont,
+            "codeFont": codeFont,
+            "showCodeLineNumbers": showCodeLineNumbers,
+            "showStatusBarStats": showStatusBarStats,
+            "customCSS": customCSS,
             "sidebarOpen": sidebarOpen,
             "sidebarWidth": sidebarWidth,
             "defaultReadOnly": defaultReadOnly,
+            "autoPairBrackets": autoPairBrackets,
+            "tabSize": tabSize,
+            "bulletMarker": bulletMarker,
+            "spellcheck": spellcheck,
+            "codeBlockWrap": codeBlockWrap,
+            "defaultCodeLang": defaultCodeLang,
+            "softBreakAsBr": softBreakAsBr,
+            "enableEmoji": enableEmoji,
+            "imageInsertAction": imageInsertAction,
+            "imageCustomFolder": imageCustomFolder,
+            "encodeImagePath": encodeImagePath,
+            "pdfForceLightTheme": pdfForceLightTheme,
+            "pdfPageSize": pdfPageSize,
+            "pdfMargin": pdfMargin,
+            "htmlEmbedImages": htmlEmbedImages,
             "translation": [
                 "hasApiKey": !SecretStore.shared.deepSeekAPIKey.isEmpty,
                 "maskedApiKey": SecretStore.shared.maskedAPIKey,
