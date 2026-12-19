@@ -18,6 +18,7 @@
             this.onOpenLightbox = options.onOpenLightbox || null;
             this.onCopyDiagramSvg = options.onCopyDiagramSvg || null;
             this.onPasteImage = options.onPasteImage || null;
+            this.shouldHandlePaste = options.shouldHandlePaste || null;
             this.onBlockRendered = options.onBlockRendered || (() => {});
             this.onDocumentRendered = options.onDocumentRendered || (() => {});
             this.resolveAssetUrl = options.resolveAssetUrl || (u => u);
@@ -298,6 +299,7 @@
             // Clipboard image paste handling (⌘V / Ctrl+V)
             document.addEventListener('paste', (e) => {
                 if (this.readOnly || typeof this.onPasteImage !== 'function') return;
+                if (typeof this.shouldHandlePaste === 'function' && !this.shouldHandlePaste()) return;
                 const activeTag = document.activeElement && document.activeElement.tagName;
                 if (activeTag === 'INPUT' || activeTag === 'SELECT') return;
                 if (document.activeElement && document.activeElement.closest('.modal-overlay, .find-bar, .sel-ask-panel, .sel-card')) return;

@@ -4,6 +4,19 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>JuiceMD</title>
+    <script>
+        (function () {
+            var q = new URLSearchParams(window.location.search || '');
+            var isWin = (window.juiceBridge && window.juiceBridge.isWindows) || /Win/i.test(navigator.platform || navigator.userAgent || '');
+            document.documentElement.classList.add(isWin ? 'platform-win' : 'platform-mac');
+            if (q.get('vibrancy') === '1') {
+                document.documentElement.classList.add('has-vibrancy');
+            }
+            if (q.get('theme')) {
+                document.documentElement.setAttribute('data-theme', q.get('theme'));
+            }
+        })();
+    </script>
     <link rel="stylesheet" href="css/themes.css">
     <link rel="stylesheet" href="css/base.css">
     <style id="juicemd-custom-css"></style>
@@ -95,6 +108,9 @@
                     <button type="button" class="tb-btn" id="btn-quick-open" title="快速打开 (⌘⇧O)">
                         <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.8" stroke="currentColor" stroke-width="1.3"/><path d="M10.7 10.7L14 14" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
                     </button>
+                    <button type="button" class="tb-btn" id="btn-split-toggle" title="左右分屏 (⌘\)">
+                        <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><rect x="1.75" y="2.5" width="12.5" height="11" rx="1.8" stroke="currentColor" stroke-width="1.25"/><path d="M8 2.5v11" stroke="currentColor" stroke-width="1.25"/></svg>
+                    </button>
                     <button type="button" class="tb-btn" id="btn-theme-toggle" title="切换主题">
                         <svg width="14" height="14" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5.5" stroke="currentColor" stroke-width="1.3"/><path d="M8 2.5a5.5 5.5 0 010 11V2.5z" fill="currentColor"/></svg>
                     </button>
@@ -125,15 +141,45 @@
                 </div>
             </div>
 
-            <!-- Live Preview WYSIWYG Scroller -->
-            <div id="editor-scroller" class="editor-scroller">
-                <article id="write" class="typora-write"></article>
-            </div>
+            <!-- Dual-Pane Split View Container -->
+            <div id="editor-split-container" class="editor-split-container">
+                <section id="primary-pane" class="editor-pane is-focused">
+                    <!-- Live Preview WYSIWYG Scroller -->
+                    <div id="editor-scroller" class="editor-scroller">
+                        <article id="write" class="typora-write"></article>
+                    </div>
 
-            <!-- Source Code Mode View -->
-            <div id="source-view" class="source-view hidden">
-                <div id="source-gutter" class="source-gutter" aria-hidden="true"></div>
-                <textarea id="source-textarea" class="source-textarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="输入 Markdown 源码..."></textarea>
+                    <!-- Source Code Mode View -->
+                    <div id="source-view" class="source-view hidden">
+                        <div id="source-gutter" class="source-gutter" aria-hidden="true"></div>
+                        <textarea id="source-textarea" class="source-textarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="输入 Markdown 源码..."></textarea>
+                    </div>
+                </section>
+
+                <div id="split-resizer" class="split-resizer hidden" title="拖拽调整分屏比例"></div>
+
+                <section id="secondary-pane" class="editor-pane hidden" aria-label="右侧分屏窗格">
+                    <div class="split-pane-header">
+                        <div class="split-pane-title-wrap">
+                            <span id="split-pane-dot" class="split-pane-dot hidden"></span>
+                            <span id="split-pane-title" class="split-pane-title">分屏预览</span>
+                            <span id="split-pane-badge" class="split-pane-badge">源码同步</span>
+                        </div>
+                        <div class="split-pane-actions">
+                            <button type="button" id="btn-split-mode-preview" class="split-pane-btn" title="实时预览模式">预览</button>
+                            <button type="button" id="btn-split-mode-source" class="split-pane-btn" title="Markdown 源码模式">源码</button>
+                            <button type="button" id="btn-split-mode-readonly" class="split-pane-btn" title="只读阅读模式">只读</button>
+                            <button type="button" id="btn-split-close" class="split-pane-btn split-pane-close" title="关闭分屏 (⌘\)">×</button>
+                        </div>
+                    </div>
+                    <div id="split-editor-scroller" class="editor-scroller">
+                        <article id="split-write" class="typora-write"></article>
+                    </div>
+                    <div id="split-source-view" class="source-view hidden">
+                        <div id="split-source-gutter" class="source-gutter" aria-hidden="true"></div>
+                        <textarea id="split-source-textarea" class="source-textarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="输入 Markdown 源码..."></textarea>
+                    </div>
+                </section>
             </div>
 
             <!-- Bottom Status Bar (Typora Signature Footer) -->
@@ -285,567 +331,6 @@
                 <input id="quick-open-input" type="text" placeholder="输入文件名快速跳转..." autocomplete="off" spellcheck="false">
             </div>
             <div id="quick-open-list" class="quick-open-list"></div>
-        </div>
-    </div>
-
-    <!-- Unified App Settings Modal (⌘,) -->
-    <div id="settings-overlay" class="modal-overlay settings-overlay hidden">
-        <div class="settings-dialog" role="dialog" aria-label="JuiceMD 设置">
-            <div class="settings-header">
-                <span class="settings-title">设置</span>
-                <button type="button" id="btn-settings-close" class="find-icon-btn" title="关闭 (Esc)">×</button>
-            </div>
-            <div class="settings-body">
-                <nav class="settings-sidebar">
-                    <button type="button" class="settings-nav-btn is-active" data-settings-tab="general">通用</button>
-                    <button type="button" class="settings-nav-btn" data-settings-tab="appearance">外观与排版</button>
-                    <button type="button" class="settings-nav-btn" data-settings-tab="editor">编辑器</button>
-                    <button type="button" class="settings-nav-btn" data-settings-tab="mediaExport">图片与导出</button>
-                    <button type="button" class="settings-nav-btn" data-settings-tab="translation">AI 翻译</button>
-                    <button type="button" class="settings-nav-btn" data-settings-tab="ask">AI 问答</button>
-                </nav>
-                <div class="settings-content">
-                    <!-- 1. General Tab -->
-                    <section id="settings-pane-general" class="settings-pane is-active">
-                        <div class="settings-group">
-                            <div class="settings-group-title">启动与文件</div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>启动时行为</strong>
-                                    <span>控制打开新窗口时的默认视图（保持与会话恢复联动）</span>
-                                </div>
-                                <select id="set-startup-behavior" class="settings-select">
-                                    <option value="restore">恢复上次会话与草稿</option>
-                                    <option value="welcome">打开欢迎示例文档</option>
-                                    <option value="blank">新建空白文档</option>
-                                </select>
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>默认展开左侧边栏</strong>
-                                    <span>启动窗口时自动显示文件树与大纲</span>
-                                </div>
-                                <label class="settings-switch"><input id="set-sidebar-open" type="checkbox" checked><span class="switch-track"></span></label>
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>新建文件默认扩展名</strong>
-                                    <span>新建与另存为时的默认后缀格式</span>
-                                </div>
-                                <select id="set-default-ext" class="settings-select">
-                                    <option value=".md">.md</option>
-                                    <option value=".markdown">.markdown</option>
-                                </select>
-                            </div>
-                        </div>
-
-                        <div class="settings-group">
-                            <div class="settings-group-title">保存与协作</div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>自动保存已关联文档</strong>
-                                    <span>停止输入后或切出窗口时自动写入磁盘</span>
-                                </div>
-                                <label class="settings-switch"><input id="set-auto-save" type="checkbox"><span class="switch-track"></span></label>
-                            </div>
-                            <div id="set-autosave-delay-row" class="settings-row hidden">
-                                <div class="settings-label">
-                                    <strong>自动保存延迟（秒）</strong>
-                                    <span>停止输入多少秒后触发自动落盘</span>
-                                </div>
-                                <select id="set-auto-save-delay" class="settings-select">
-                                    <option value="1">1 秒</option>
-                                    <option value="2">2 秒</option>
-                                    <option value="5">5 秒</option>
-                                    <option value="10">10 秒</option>
-                                </select>
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>保存时换行符格式</strong>
-                                    <span>跨平台协作建议按需求锁定 LF 或 CRLF</span>
-                                </div>
-                                <select id="set-line-ending" class="settings-select">
-                                    <option value="preserve">保持原文件格式</option>
-                                    <option value="lf">LF (macOS / Linux)</option>
-                                    <option value="crlf">CRLF (Windows)</option>
-                                </select>
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>磁盘文件被外部修改时</strong>
-                                    <span>未编辑状态下检测到外部程序改动文件时的处理策略</span>
-                                </div>
-                                <select id="set-external-change" class="settings-select">
-                                    <option value="auto">自动静默重新加载</option>
-                                    <option value="prompt">弹窗询问后再加载</option>
-                                </select>
-                            </div>
-                        </div>
-
-                        <div class="settings-group">
-                            <div class="settings-group-title">配置管理与更新</div>
-                            <div class="settings-action-row">
-                                <button type="button" id="btn-export-config" class="settings-sub-btn">导出配置…</button>
-                                <button type="button" id="btn-import-config" class="settings-sub-btn">导入配置…</button>
-                                <button type="button" id="btn-open-data-dir" class="settings-sub-btn">打开数据目录</button>
-                                <button type="button" id="btn-open-shortcuts" class="settings-sub-btn">快捷键一览</button>
-                                <button type="button" id="btn-reset-prefs" class="settings-sub-btn settings-danger-btn">恢复默认</button>
-                            </div>
-                            <div class="settings-help" style="margin-top:6px;">导入导出仅包含外观、编辑器及接口偏好，不包含本地加密的 API Key。</div>
-                            <div class="settings-update-row">
-                                <button type="button" id="btn-check-updates" class="settings-sub-btn">检查更新</button>
-                                <span id="set-update-status" class="settings-test-status">对比 GitHub Releases 最新版本</span>
-                                <button type="button" id="btn-download-update" class="link-reset-btn hidden">前往下载 →</button>
-                            </div>
-                        </div>
-                    </section>
-
-                    <!-- 2. Appearance & Typography Tab -->
-                    <section id="settings-pane-appearance" class="settings-pane">
-                        <div class="settings-group">
-                            <div class="settings-group-title">外观主题</div>
-                            <div class="theme-grid settings-theme-grid">
-                                <button type="button" class="theme-card settings-theme-card" data-settings-theme="github"><span class="swatch swatch-github">Aa</span><span>GitHub</span></button>
-                                <button type="button" class="theme-card settings-theme-card" data-settings-theme="newsprint"><span class="swatch swatch-newsprint">Aa</span><span>Newsprint</span></button>
-                                <button type="button" class="theme-card settings-theme-card" data-settings-theme="pixyll"><span class="swatch swatch-pixyll">Aa</span><span>Pixyll</span></button>
-                                <button type="button" class="theme-card settings-theme-card" data-settings-theme="gothic"><span class="swatch swatch-gothic">Aa</span><span>Gothic</span></button>
-                                <button type="button" class="theme-card settings-theme-card" data-settings-theme="night"><span class="swatch swatch-night">Aa</span><span>Night</span></button>
-                                <button type="button" class="theme-card settings-theme-card" data-settings-theme="carbon"><span class="swatch swatch-carbon">Aa</span><span>Carbon</span></button>
-                            </div>
-                            <div class="settings-row" style="margin-top:10px;">
-                                <div class="settings-label">
-                                    <strong>跟随系统深浅色自动切换</strong>
-                                    <span>系统切换日/夜模式时自动同步浅色与深色主题</span>
-                                </div>
-                                <label class="settings-switch"><input id="set-follow-system" type="checkbox"><span class="switch-track"></span></label>
-                            </div>
-                            <div id="set-auto-theme-pair" class="settings-two-col hidden" style="margin-top:8px;">
-                                <div class="settings-field">
-                                    <label for="set-light-theme">浅色模式主题</label>
-                                    <select id="set-light-theme" class="settings-select settings-select-full">
-                                        <option value="github">GitHub (默认浅色)</option>
-                                        <option value="newsprint">Newsprint (暖纸衬线)</option>
-                                        <option value="pixyll">Pixyll (极简文艺)</option>
-                                        <option value="gothic">Gothic (无衬线)</option>
-                                    </select>
-                                </div>
-                                <div class="settings-field">
-                                    <label for="set-dark-theme">深色模式主题</label>
-                                    <select id="set-dark-theme" class="settings-select settings-select-full">
-                                        <option value="carbon">Carbon (碳黑深色)</option>
-                                        <option value="night">Night (深灰夜间)</option>
-                                    </select>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="settings-group">
-                            <div class="settings-group-title">字号与版式</div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>正文字体大小</strong>
-                                    <span>同时应用于实时预览与源代码视图</span>
-                                </div>
-                                <div class="settings-control-inline">
-                                    <input id="set-font-slider" type="range" min="12" max="28" step="1" value="16">
-                                    <span id="set-font-val" class="settings-val-badge">16 px</span>
-                                </div>
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>正文行高（Line Height）</strong>
-                                    <span>调节长文阅读的垂直呼吸感（1.3 – 2.3）</span>
-                                </div>
-                                <div class="settings-control-inline">
-                                    <input id="set-line-height-slider" type="range" min="1.3" max="2.3" step="0.04" value="1.68">
-                                    <span id="set-line-height-val" class="settings-val-badge">1.68</span>
-                                </div>
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>页面阅读宽度</strong>
-                                    <span>预设或自定义正文列宽</span>
-                                </div>
-                                <select id="set-page-width" class="settings-select">
-                                    <option value="720">窄版 (720px)</option>
-                                    <option value="860">标准 (860px)</option>
-                                    <option value="1120">宽版 (1120px)</option>
-                                    <option value="full">全宽 (100%)</option>
-                                </select>
-                            </div>
-                            <div class="settings-two-col" style="margin-top:8px;">
-                                <div class="settings-field">
-                                    <label for="set-body-font-preset">正文字体</label>
-                                    <select id="set-body-font-preset" class="settings-select settings-select-full">
-                                        <option value="">跟随主题默认</option>
-                                        <option value="sans">现代无衬线 (PingFang / Segoe UI)</option>
-                                        <option value="serif">优雅衬线 (宋体 / Georgia)</option>
-                                        <option value="kai">文楷阅读体 (LXGW WenKai / 楷体)</option>
-                                        <option value="mono">全等宽写作风</option>
-                                        <option value="__custom__">自定义字体名称…</option>
-                                    </select>
-                                    <input id="set-body-font-custom" type="text" class="settings-input settings-custom-model hidden" placeholder="例如：&quot;LXGW WenKai&quot;, sans-serif" autocomplete="off" spellcheck="false">
-                                </div>
-                                <div class="settings-field">
-                                    <label for="set-code-font-preset">代码等宽字体</label>
-                                    <select id="set-code-font-preset" class="settings-select settings-select-full">
-                                        <option value="">跟随主题默认</option>
-                                        <option value="sfmono">SF Mono / Cascadia Code</option>
-                                        <option value="jetbrains">JetBrains Mono</option>
-                                        <option value="firacode">Fira Code / Consolas</option>
-                                        <option value="__custom__">自定义等宽字体…</option>
-                                    </select>
-                                    <input id="set-code-font-custom" type="text" class="settings-input settings-custom-model hidden" placeholder="例如：&quot;JetBrains Mono&quot;, monospace" autocomplete="off" spellcheck="false">
-                                </div>
-                            </div>
-                        </div>
-
-                        <div class="settings-group">
-                            <div class="settings-group-title">界面细节与自定义 CSS</div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>代码块显示行号</strong>
-                                    <span>控制围栏代码块左侧行号栏显示</span>
-                                </div>
-                                <label class="settings-switch"><input id="set-show-code-linenum" type="checkbox" checked><span class="switch-track"></span></label>
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>底部状态栏显示字数统计</strong>
-                                    <span>显示词数按钮与文档阅读时长面板</span>
-                                </div>
-                                <label class="settings-switch"><input id="set-show-status-stats" type="checkbox" checked><span class="switch-track"></span></label>
-                            </div>
-                            <div class="settings-field" style="margin-top:8px;">
-                                <div class="settings-field-head">
-                                    <label for="set-custom-css">自定义 CSS 片段（实时注入并支持导出 HTML）</label>
-                                    <button type="button" id="btn-clear-custom-css" class="link-reset-btn">清空</button>
-                                </div>
-                                <textarea id="set-custom-css" class="settings-textarea settings-mono-textarea" rows="3" placeholder="例如：.typora-write h1 { letter-spacing: 0.02em; }"></textarea>
-                            </div>
-                        </div>
-                    </section>
-
-                    <!-- 3. Editor Tab -->
-                    <section id="settings-pane-editor" class="settings-pane">
-                        <div class="settings-group">
-                            <div class="settings-group-title">阅读与输入习惯</div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>启动时默认开启只读阅读模式</strong>
-                                    <span>防止阅读时误触进入编辑状态，随时可按 ⌘⇧R 切换</span>
-                                </div>
-                                <label class="settings-switch"><input id="set-default-readonly" type="checkbox"><span class="switch-track"></span></label>
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>自动补全括号与 Markdown 符号</strong>
-                                    <span>输入 ( [ { &quot; ' ` * 时自动配对闭合并支持选中包裹</span>
-                                </div>
-                                <label class="settings-switch"><input id="set-auto-pair" type="checkbox" checked><span class="switch-track"></span></label>
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>Tab 缩进空格数</strong>
-                                    <span>应用于列表、代码块与源代码编辑模式</span>
-                                </div>
-                                <select id="set-tab-size" class="settings-select">
-                                    <option value="2">2 空格</option>
-                                    <option value="4">4 空格</option>
-                                </select>
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>默认无序列表符号</strong>
-                                    <span>通过菜单插入无序/任务列表时使用的前缀符号</span>
-                                </div>
-                                <select id="set-bullet-marker" class="settings-select">
-                                    <option value="-">短横线 ( - )</option>
-                                    <option value="*">星号 ( * )</option>
-                                    <option value="+">加号 ( + )</option>
-                                </select>
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>英文拼写检查</strong>
-                                    <span>在正文段落与源码编辑区启用系统拼写下划线检查</span>
-                                </div>
-                                <label class="settings-switch"><input id="set-spellcheck" type="checkbox"><span class="switch-track"></span></label>
-                            </div>
-                        </div>
-
-                        <div class="settings-group">
-                            <div class="settings-group-title">代码块与 Markdown 渲染</div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>代码块长行自动折行</strong>
-                                    <span>关闭时超长代码保持横向滚动，开启时自动换行显示</span>
-                                </div>
-                                <label class="settings-switch"><input id="set-code-wrap" type="checkbox"><span class="switch-track"></span></label>
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>新建代码块默认语言</strong>
-                                    <span>通过段落菜单或快捷键插入代码块时的默认高亮语言</span>
-                                </div>
-                                <input id="set-default-code-lang" type="text" class="settings-input" style="width:140px;" placeholder="留空 / swift / py" autocomplete="off" spellcheck="false">
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>单个回车保留硬换行（GFM 风格）</strong>
-                                    <span>关闭时严格遵循 CommonMark（两个空格或反斜杠才换行）</span>
-                                </div>
-                                <label class="settings-switch"><input id="set-soft-break" type="checkbox" checked><span class="switch-track"></span></label>
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>渲染 Emoji 短代码</strong>
-                                    <span>将 :rocket: :tada: :orange: 等短代码自动显示为 Emoji</span>
-                                </div>
-                                <label class="settings-switch"><input id="set-enable-emoji" type="checkbox" checked><span class="switch-track"></span></label>
-                            </div>
-                        </div>
-                    </section>
-
-                    <!-- 4. Image & Export Tab -->
-                    <section id="settings-pane-mediaExport" class="settings-pane">
-                        <div class="settings-group">
-                            <div class="settings-group-title">图片插入与粘贴归档</div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>拖入或粘贴图片时的处理方式</strong>
-                                    <span>剪贴板截图按 ⌘V / Ctrl+V 时将自动保存为本地 PNG 并插入</span>
-                                </div>
-                                <select id="set-image-action" class="settings-select">
-                                    <option value="copy_assets">复制到 ./assets 文件夹</option>
-                                    <option value="copy_filename_assets">复制到 ./文件名.assets</option>
-                                    <option value="copy_custom">复制到指定子目录</option>
-                                    <option value="relative">仅使用原路径（拖入不复制）</option>
-                                </select>
-                            </div>
-                            <div id="set-image-custom-row" class="settings-row hidden">
-                                <div class="settings-label">
-                                    <strong>自定义相对图片目录</strong>
-                                    <span>相对于当前 Markdown 文件所在目录</span>
-                                </div>
-                                <input id="set-image-custom-folder" type="text" class="settings-input" style="width:180px;" placeholder="assets/images" autocomplete="off" spellcheck="false">
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>对图片路径中的中文与空格进行 URL 编码</strong>
-                                    <span>提升在 GitHub / 静态站点生成器中的兼容性</span>
-                                </div>
-                                <label class="settings-switch"><input id="set-encode-image-path" type="checkbox"><span class="switch-track"></span></label>
-                            </div>
-                        </div>
-
-                        <div class="settings-group">
-                            <div class="settings-group-title">PDF 与 HTML 导出</div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>深色主题下导出 PDF / 打印时自动切为浅色主题</strong>
-                                    <span>使用「浅色配对主题」排版打印，避免导出黑底文档</span>
-                                </div>
-                                <label class="settings-switch"><input id="set-pdf-force-light" type="checkbox" checked><span class="switch-track"></span></label>
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>PDF 纸张大小</strong>
-                                    <span>应用于「导出为 PDF」与原生打印面板</span>
-                                </div>
-                                <select id="set-pdf-pagesize" class="settings-select">
-                                    <option value="A4">A4 (210 × 297 mm)</option>
-                                    <option value="Letter">US Letter</option>
-                                </select>
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>PDF 页面边距</strong>
-                                    <span>设置上下左右打印留白大小</span>
-                                </div>
-                                <select id="set-pdf-margin" class="settings-select">
-                                    <option value="narrow">较窄 (18pt / 0.25in)</option>
-                                    <option value="normal">标准 (36pt / 0.5in)</option>
-                                    <option value="wide">较宽 (54pt / 0.75in)</option>
-                                </select>
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>导出独立 HTML 时内嵌本地图片</strong>
-                                    <span>将本地图片转为 Base64 写入单文件 HTML，分享给他人不裂图</span>
-                                </div>
-                                <label class="settings-switch"><input id="set-html-embed-images" type="checkbox" checked><span class="switch-track"></span></label>
-                            </div>
-                        </div>
-                    </section>
-
-                    <!-- Translation (DeepSeek) Tab -->
-                    <section id="settings-pane-translation" class="settings-pane">
-                        <div class="settings-group">
-                            <div class="settings-group-title">DeepSeek API 配置</div>
-                            <div class="settings-field">
-                                <div class="settings-field-head">
-                                    <label for="set-trans-apikey">API Key</label>
-                                    <span id="set-apikey-status" class="settings-key-status">未配置</span>
-                                </div>
-                                <div class="settings-input-row">
-                                    <input id="set-trans-apikey" type="password" class="settings-input" placeholder="输入 DeepSeek API Key (sk-...)" autocomplete="off" spellcheck="false">
-                                    <button type="button" id="btn-toggle-key-vis" class="settings-sub-btn">显示</button>
-                                    <button type="button" id="btn-clear-key" class="settings-sub-btn hidden">清除</button>
-                                </div>
-                                <div class="settings-help">密钥仅保存在本机安全存储中，所有请求均由本地原生桌面层直接发出。</div>
-                            </div>
-
-                            <div class="settings-two-col">
-                                <div class="settings-field">
-                                    <label for="set-trans-baseurl">接口地址 (Base URL)</label>
-                                    <input id="set-trans-baseurl" type="text" class="settings-input" placeholder="https://api.deepseek.com" autocomplete="off" spellcheck="false">
-                                </div>
-                                <div class="settings-field">
-                                    <div class="settings-field-head">
-                                        <label for="set-trans-model-select">选择模型 (Model)</label>
-                                        <button type="button" id="btn-fetch-trans-models" class="link-reset-btn" title="从接口拉取当前可用的真实模型列表">↻ 拉取模型</button>
-                                    </div>
-                                    <select id="set-trans-model-select" class="settings-select settings-select-full">
-                                        <option value="__custom__">自定义模型名称...</option>
-                                    </select>
-                                    <input id="set-trans-model-custom" type="text" class="settings-input settings-custom-model" placeholder="点击上方「拉取模型」或手动输入模型 ID" autocomplete="off" spellcheck="false">
-                                </div>
-                            </div>
-
-                            <div class="settings-test-row">
-                                <button type="button" id="btn-test-trans" class="settings-sub-btn">测试连接</button>
-                                <span id="set-test-status" class="settings-test-status"></span>
-                            </div>
-                        </div>
-
-                        <div class="settings-group">
-                            <div class="settings-group-title">翻译偏好与自定义提示词</div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>目标语言</strong>
-                                    <span>默认自动互译（外文→简体中文，中文→英文）</span>
-                                </div>
-                                <select id="set-trans-lang" class="settings-select">
-                                    <option value="auto">自动互译 (外文 ↔ 中文)</option>
-                                    <option value="zh-CN">简体中文</option>
-                                    <option value="en">English</option>
-                                    <option value="ja">日本語</option>
-                                    <option value="ko">한국어</option>
-                                    <option value="fr">Français</option>
-                                    <option value="de">Deutsch</option>
-                                </select>
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>翻译风格</strong>
-                                    <span>技术文档模式会保留英文缩写与专业术语</span>
-                                </div>
-                                <select id="set-trans-style" class="settings-select">
-                                    <option value="technical">技术文档（保留英文简写）</option>
-                                    <option value="general">通用自然</option>
-                                    <option value="academic">学术论文</option>
-                                </select>
-                            </div>
-                            <div class="settings-field" style="margin-top:8px;">
-                                <div class="settings-field-head">
-                                    <label for="set-trans-prompt">自定义补充提示词（可选）</label>
-                                    <button type="button" id="btn-reset-trans-prompt" class="link-reset-btn">清空</button>
-                                </div>
-                                <textarea id="set-trans-prompt" class="settings-textarea" rows="3" placeholder="例如：将 Agent 统一译为智能体；保留 Transformer / RAG 英文不译；语气简洁专业…"></textarea>
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>双语对照模式翻译表格内容</strong>
-                                    <span>逐格附上译文，并保留行内代码、公式、加粗与链接</span>
-                                </div>
-                                <label class="settings-switch"><input id="set-trans-tables" type="checkbox" checked><span class="switch-track"></span></label>
-                            </div>
-                        </div>
-
-                        <div class="settings-group">
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>本地译文缓存与会话统计</strong>
-                                    <span id="set-cache-stats">已缓存 0 条 · 本次估算 0 tokens</span>
-                                </div>
-                                <button type="button" id="btn-clear-cache" class="settings-sub-btn">清空缓存</button>
-                            </div>
-                        </div>
-                    </section>
-
-                    <!-- AI Ask (划线询问) Tab -->
-                    <section id="settings-pane-ask" class="settings-pane">
-                        <div class="settings-group">
-                            <div class="settings-group-title">DeepSeek 问答 API 配置</div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>复用翻译模块的 DeepSeek API Key</strong>
-                                    <span>关闭后可为「划线询问」单独配置不同的 API Key</span>
-                                </div>
-                                <label class="settings-switch"><input id="set-ask-reuse-key" type="checkbox" checked><span class="switch-track"></span></label>
-                            </div>
-
-                            <div id="set-ask-key-block" class="settings-field hidden" style="margin-top:8px;">
-                                <div class="settings-field-head">
-                                    <label for="set-ask-apikey">独立 API Key</label>
-                                    <span id="set-ask-apikey-status" class="settings-key-status">未配置</span>
-                                </div>
-                                <div class="settings-input-row">
-                                    <input id="set-ask-apikey" type="password" class="settings-input" placeholder="输入 DeepSeek API Key (sk-...)" autocomplete="off" spellcheck="false">
-                                    <button type="button" id="btn-toggle-ask-key-vis" class="settings-sub-btn">显示</button>
-                                    <button type="button" id="btn-clear-ask-key" class="settings-sub-btn hidden">清除</button>
-                                </div>
-                            </div>
-
-                            <div class="settings-two-col" style="margin-top:10px;">
-                                <div class="settings-field">
-                                    <label for="set-ask-baseurl">接口地址 (Base URL)</label>
-                                    <input id="set-ask-baseurl" type="text" class="settings-input" placeholder="https://api.deepseek.com" autocomplete="off" spellcheck="false">
-                                </div>
-                                <div class="settings-field">
-                                    <div class="settings-field-head">
-                                        <label for="set-ask-model-select">选择模型 (Model)</label>
-                                        <button type="button" id="btn-fetch-ask-models" class="link-reset-btn" title="从接口拉取当前可用的真实模型列表">↻ 拉取模型</button>
-                                    </div>
-                                    <select id="set-ask-model-select" class="settings-select settings-select-full">
-                                        <option value="__custom__">自定义模型名称...</option>
-                                    </select>
-                                    <input id="set-ask-model-custom" type="text" class="settings-input settings-custom-model" placeholder="点击上方「拉取模型」或手动输入模型 ID" autocomplete="off" spellcheck="false">
-                                </div>
-                            </div>
-
-                            <div class="settings-test-row">
-                                <button type="button" id="btn-test-ask" class="settings-sub-btn">测试连接</button>
-                                <span id="set-ask-test-status" class="settings-test-status"></span>
-                            </div>
-                        </div>
-
-                        <div class="settings-group">
-                            <div class="settings-group-title">系统提示词与上下文</div>
-                            <div class="settings-field">
-                                <div class="settings-field-head">
-                                    <label for="set-ask-prompt">系统提示词 (System Prompt)</label>
-                                    <button type="button" id="btn-reset-ask-prompt" class="link-reset-btn">恢复默认</button>
-                                </div>
-                                <textarea id="set-ask-prompt" class="settings-textarea" rows="4" placeholder="留空使用默认阅读助手提示词；也可自定义角色设定、回答格式或语言偏好…"></textarea>
-                            </div>
-                            <div class="settings-row">
-                                <div class="settings-label">
-                                    <strong>提问时自动附带周边文档上下文</strong>
-                                    <span>帮助模型结合当前段落上下文更准确地解答术语或代码</span>
-                                </div>
-                                <label class="settings-switch"><input id="set-ask-context" type="checkbox" checked><span class="switch-track"></span></label>
-                            </div>
-                        </div>
-                    </section>
-                </div>
-            </div>
-            <div class="settings-footer">
-                <button type="button" id="btn-settings-cancel" class="settings-sub-btn">取消</button>
-                <button type="button" id="btn-settings-save" class="settings-primary-btn">保存设置</button>
-            </div>
         </div>
     </div>
 

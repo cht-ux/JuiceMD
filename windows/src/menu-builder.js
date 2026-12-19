@@ -98,6 +98,7 @@ function buildMenuTemplate(handlers, activeTheme = 'github', followSystem = fals
                 { label: '全局搜索面板', click: () => handlers.exec('showSearch') },
                 { type: 'separator' },
                 { label: '源代码模式', accelerator: 'Ctrl+/', registerAccelerator: false, click: () => handlers.exec('toggleSourceMode') },
+                { label: '左右分屏', accelerator: 'Ctrl+\\', registerAccelerator: false, click: () => handlers.exec('toggleSplitView') },
                 { label: '只读阅读模式', accelerator: 'Ctrl+Shift+R', registerAccelerator: false, click: () => handlers.exec('toggleReadOnly') },
                 { label: '沉浸式双语对照', accelerator: 'Ctrl+Alt+T', registerAccelerator: false, click: () => handlers.exec('toggleBilingualMode') },
                 { label: '专注模式', accelerator: 'F8', registerAccelerator: false, click: () => handlers.exec('toggleFocusMode') },

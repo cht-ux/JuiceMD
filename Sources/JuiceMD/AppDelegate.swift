@@ -5,6 +5,7 @@ import Foundation
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controllers: [MainWindowController] = []
+    private var settingsWindowController: SettingsWindowController?
     private var openedViaFinder = false
     private var appearanceObservation: NSKeyValueObservation?
 
@@ -32,13 +33,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainWindowController.unifiedSessionSaver = { [weak self] in
             self?.saveUnifiedSession()
         }
+        MainWindowController.settingsOpener = { [weak self] tab in
+            self?.showSettingsWindow(tab: tab)
+        }
 
-        // Open CLI path arguments if passed
+        // Open CLI path arguments if passed (supporting file:line and juicemd:// URLs)
         let cliArgs = Array(CommandLine.arguments.dropFirst()).filter { !$0.hasPrefix("-") }
-        if !cliArgs.isEmpty {
-            for arg in cliArgs {
-                let url = URL(fileURLWithPath: (arg as NSString).expandingTildeInPath)
-                openExternalURL(url)
+        for arg in cliArgs {
+            if let url = URL(string: arg), url.scheme?.lowercased() == "juicemd" {
+                handleJuiceURL(url)
+            } else {
+                let parsed = JuiceLaunchRequest.parsePathAndLine(arg)
+                let url = URL(fileURLWithPath: parsed.path)
+                openExternalURL(url, line: parsed.line, newWindow: false)
             }
         }
 
@@ -52,7 +59,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func application(_ application: NSApplication, open urls: [URL]) {
         openedViaFinder = true
         for url in urls {
-            openExternalURL(url)
+            if url.scheme?.lowercased() == "juicemd" {
+                handleJuiceURL(url)
+            } else {
+                openExternalURL(url)
+            }
+        }
+    }
+
+    private func handleJuiceURL(_ url: URL) {
+        guard let req = JuiceLaunchRequest.parseURL(url) else { return }
+        switch req.kind {
+        case .stdin(let tempPath, let title):
+            let tempURL = URL(fileURLWithPath: tempPath)
+            defer {
+                if tempPath.contains("juicemd-stdin-") {
+                    try? FileManager.default.removeItem(at: tempURL)
+                }
+            }
+            guard let data = try? Data(contentsOf: tempURL) else { return }
+            let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) ?? ""
+            let targetWC = req.newWindow
+                ? createWindow(allowSessionRestore: false)
+                : (activeController ?? createWindow(allowSessionRestore: false))
+            targetWC.openStdinDocument(content: text, title: title)
+            targetWC.window?.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+
+        case .path(let path, let line):
+            openExternalURL(URL(fileURLWithPath: path), line: line, newWindow: req.newWindow)
+            NSApp.activate(ignoringOtherApps: true)
         }
     }
 
@@ -128,17 +164,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
-    private func openExternalURL(_ url: URL) {
+    private func openExternalURL(_ url: URL, line: Int? = nil, newWindow: Bool = false) {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return }
+        let lineJump: [String: Any]? = line.map { ["line": $0, "query": ""] }
         if isDir.boolValue {
-            createWindow(folderURL: url)
-        } else if let existing = activeController {
-            existing.openFile(at: url)
+            createWindow(folderURL: url, allowSessionRestore: false)
+        } else if !newWindow, let existing = activeController {
+            existing.openFile(at: url, anchor: nil, lineJump: lineJump)
             existing.window?.makeKeyAndOrderFront(nil)
         } else {
-            createWindow(fileURL: url)
+            let wc = createWindow(fileURL: url, allowSessionRestore: false)
+            if let lineJump {
+                wc.openFile(at: url, anchor: nil, lineJump: lineJump)
+            }
         }
+    }
+
+    func showSettingsWindow(tab: String = "general") {
+        if let existing = settingsWindowController {
+            existing.showTab(tab)
+            return
+        }
+        let sc = SettingsWindowController(initialTab: tab)
+        sc.onOpenShortcuts = { [weak self] in
+            guard let self else { return }
+            (self.activeController ?? self.createWindow()).execEditorCommand("showShortcuts")
+        }
+        settingsWindowController = sc
+        sc.showWindow(nil)
+        sc.window?.makeKeyAndOrderFront(nil)
     }
 
     @discardableResult
@@ -172,14 +227,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #else
         let archLabel = "Intel 原生版"
         #endif
-        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.1.0"
-        alert.informativeText = "版本 \(version) (\(archLabel))\n\n受 Typora 启发的极简 macOS Markdown 阅读与写作应用。\n支持实时无缝渲染、浏览器式多标签页、划词与双语对照翻译、AI 划词问答、多主题切换、大纲导航、数学公式、流程图及 PDF/HTML 导出。"
+        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.2.0"
+        alert.informativeText = "版本 \(version) (\(archLabel))\n\n受 Typora 启发的轻量原生桌面 Markdown 阅读与写作应用。\n支持原生毛玻璃侧边栏、原生右键菜单、独立设置窗口、左右分屏、juice CLI 管道、访达 Quick Look 预览、实时渲染、多标签页、双语对照翻译、AI 问答及 PDF/HTML 导出。"
         alert.addButton(withTitle: "好")
         alert.runModal()
     }
 
     @objc func openSettings(_ sender: Any?) {
-        (activeController ?? createWindow()).execEditorCommand("openSettings")
+        showSettingsWindow(tab: "general")
+    }
+
+    @objc func installCLICommand(_ sender: Any?) {
+        let alert = NSAlert()
+        switch CLIInstaller.install() {
+        case .success(let status):
+            alert.messageText = "juice 命令已安装"
+            alert.informativeText = status.message + "\n\n示例：\n  juice .\n  juice README.md:42\n  git diff | juice"
+        case .failure(let err):
+            alert.alertStyle = .warning
+            alert.messageText = "安装 juice 命令失败"
+            alert.informativeText = err.localizedDescription
+        }
+        alert.addButton(withTitle: "好")
+        alert.runModal()
+        settingsWindowController?.refreshFromSharedPreferences()
+    }
+
+    @objc func toggleSplitView(_ sender: Any?) {
+        activeController?.execEditorCommand("toggleSplitView")
     }
 
     @objc func toggleBilingualMode(_ sender: Any?) {
@@ -330,6 +405,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for wc in controllers {
             wc.applyResolvedTheme(resolved, followSystem: true)
         }
+        settingsWindowController?.refreshFromSharedPreferences()
     }
 
     @objc func toggleFollowSystemAppearance(_ sender: Any?) {
@@ -340,6 +416,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for wc in controllers {
             wc.applyResolvedTheme(resolved, followSystem: next)
         }
+        settingsWindowController?.refreshFromSharedPreferences()
     }
 
     @objc func selectTheme(_ sender: NSMenuItem) {
@@ -350,6 +427,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for wc in controllers {
                 wc.applyResolvedTheme(theme, followSystem: false)
             }
+            settingsWindowController?.refreshFromSharedPreferences()
         }
     }
 

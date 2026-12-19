@@ -1,6 +1,6 @@
 {
   "name": "juicemd-windows",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "description": "JuiceMD — Typora-inspired native desktop Markdown reader & editor for Windows, with AI translation & Ask AI",
   "main": "src/main.js",
   "license": "MIT",

@@ -10,12 +10,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
     let workspace = WorkspaceModel()
     let sessionStore = SessionStore()
     private var webView: JuiceWebView!
+    private var sidebarVisualEffectView: NSVisualEffectView!
+    private var sidebarWidthConstraint: NSLayoutConstraint!
     private var isWebReady = false
     private var pendingLoads: [() -> Void] = []
     private var sessionSaveWorkItem: DispatchWorkItem?
     private var autoSaveWorkItem: DispatchWorkItem?
     private var discardedUntitledIDs = Set<String>()
     private var pdfExportCompletion: ((Bool) -> Void)?
+    private var activeContextMenuID: String = ""
 
     static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "tiff", "avif", "heic"]
     static let blockedExecutableExtensions: Set<String> = [
@@ -24,6 +27,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
     ]
     static let preferencesDidChangeNotification = Notification.Name("JuiceMDPreferencesDidChange")
     static var unifiedSessionSaver: (() -> Void)?
+    static var settingsOpener: ((String) -> Void)?
 
     private var activeTab: EditorTab {
         if let current = tabManager.activeTab { return current }
@@ -48,6 +52,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             self,
             selector: #selector(handlePreferencesChangedNotification(_:)),
             name: Self.preferencesDidChangeNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handlePreviewPreferencesNotification(_:)),
+            name: SettingsWindowController.previewPreferencesNotification,
+            object: nil
+        )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleRevertPreviewNotification(_:)),
+            name: SettingsWindowController.revertPreviewNotification,
             object: nil
         )
 
@@ -94,28 +110,82 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
     }
 
     private func setupWebView() {
+        let bounds = window!.contentView!.bounds
+        let container = NSView(frame: bounds)
+        container.autoresizingMask = [.width, .height]
+
+        let initialWidth = Preferences.shared.sidebarOpen ? CGFloat(Preferences.shared.sidebarWidth) : 0
+        let vibrant = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: initialWidth, height: bounds.height))
+        vibrant.material = .sidebar
+        vibrant.blendingMode = .behindWindow
+        vibrant.state = .followsWindowActiveState
+        vibrant.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(vibrant)
+        self.sidebarVisualEffectView = vibrant
+
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(LocalAssetSchemeHandler(), forURLScheme: LocalAssetSchemeHandler.scheme)
         config.userContentController.add(WeakScriptMessageProxy(self), name: "juicemd")
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
         config.preferences.shouldPrintBackgrounds = true
 
-        let view = JuiceWebView(frame: window!.contentView!.bounds, configuration: config)
-        view.autoresizingMask = [.width, .height]
+        let view = JuiceWebView(frame: bounds, configuration: config)
+        view.translatesAutoresizingMaskIntoConstraints = false
         view.navigationDelegate = self
         view.setValue(false, forKey: "drawsBackground")
         view.onDropURLs = { [weak self] urls in
             self?.handleDroppedURLs(urls)
         }
         self.webView = view
+        container.addSubview(view)
 
-        window?.contentView = view
+        let widthConstraint = vibrant.widthAnchor.constraint(equalToConstant: initialWidth)
+        self.sidebarWidthConstraint = widthConstraint
+        NSLayoutConstraint.activate([
+            vibrant.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            vibrant.topAnchor.constraint(equalTo: container.topAnchor),
+            vibrant.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            widthConstraint,
+
+            view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            view.topAnchor.constraint(equalTo: container.topAnchor),
+            view.bottomAnchor.constraint(equalTo: container.bottomAnchor)
+        ])
+
+        window?.contentView = container
 
         if let resDir = ResourceLocator.webResourcesDirectory() {
             let htmlURL = resDir.appendingPathComponent("editor.html")
+            let theme = Preferences.shared.effectiveTheme(systemIsDark: AppDelegate.isSystemDarkMode)
+            if var comps = URLComponents(url: htmlURL, resolvingAgainstBaseURL: false) {
+                comps.queryItems = [
+                    URLQueryItem(name: "vibrancy", value: "1"),
+                    URLQueryItem(name: "theme", value: theme)
+                ]
+                if let urlWithQuery = comps.url {
+                    view.loadFileURL(urlWithQuery, allowingReadAccessTo: resDir)
+                    return
+                }
+            }
             view.loadFileURL(htmlURL, allowingReadAccessTo: resDir)
         } else {
             view.loadHTMLString("<html><body style='font-family:-apple-system;padding:40px;'><h2>JuiceMD 资源加载失败</h2><p>未找到 WebResources/editor.html</p></body></html>", baseURL: nil)
+        }
+    }
+
+    private func updateSidebarVibrancy(open: Bool, width: Int, animated: Bool) {
+        let target = open ? CGFloat(max(180, min(460, width))) : 0
+        guard let constraint = sidebarWidthConstraint else { return }
+        if abs(constraint.constant - target) < 0.5 { return }
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                constraint.animator().constant = target
+            }
+        } else {
+            constraint.constant = target
         }
     }
 
@@ -157,10 +227,23 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         applySettingsFromSharedPreferences()
     }
 
+    @objc private func handlePreviewPreferencesNotification(_ note: Notification) {
+        guard let prefs = note.userInfo?["prefs"] as? [String: Any] else { return }
+        if let theme = prefs["theme"] as? String {
+            applyWindowAppearance(for: theme)
+        }
+        callJS("window.JuiceApp && window.JuiceApp.previewPreferences(\(jsonString(prefs)));")
+    }
+
+    @objc private func handleRevertPreviewNotification(_ note: Notification) {
+        applySettingsFromSharedPreferences()
+    }
+
     private func applySettingsFromSharedPreferences() {
         let prefs = Preferences.shared
         let resolved = prefs.effectiveTheme(systemIsDark: AppDelegate.isSystemDarkMode)
         applyWindowAppearance(for: resolved)
+        updateSidebarVibrancy(open: prefs.sidebarOpen, width: prefs.sidebarWidth, animated: false)
         pushSettingsToWeb()
         callJS("window.JuiceApp && window.JuiceApp.applyPreferences(\(jsonString(prefs.toDictionary())));")
     }
@@ -283,7 +366,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         case "ready":
             isWebReady = true
             let prefsJSON = jsonString(Preferences.shared.toDictionary())
+            callJS("window.JuiceApp && window.JuiceApp.setPlatformCapabilities({ vibrancy: true });")
             callJS("window.JuiceApp && window.JuiceApp.applyPreferences(\(prefsJSON));")
+            updateSidebarVibrancy(open: Preferences.shared.sidebarOpen, width: Preferences.shared.sidebarWidth, animated: false)
             pushWorkspaceToWeb()
             if !pendingLoads.isEmpty {
                 let queued = pendingLoads
@@ -377,12 +462,34 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         case "sidebarChanged":
             if let open = payload["open"] as? Bool {
                 Preferences.shared.sidebarOpen = open
+                updateSidebarVibrancy(open: open, width: Preferences.shared.sidebarWidth, animated: true)
             }
 
         case "sidebarWidthChanged":
             if let w = payload["width"] as? Int {
-                Preferences.shared.sidebarWidth = w
+                let isLive = (payload["live"] as? Bool) ?? false
+                if !isLive {
+                    Preferences.shared.sidebarWidth = w
+                }
+                updateSidebarVibrancy(open: Preferences.shared.sidebarOpen, width: w, animated: false)
             }
+
+        case "showContextMenu":
+            handleShowContextMenu(payload)
+
+        case "openSettingsWindow":
+            let tab = (payload["tab"] as? String) ?? "general"
+            if let opener = Self.settingsOpener {
+                opener(tab)
+            }
+
+        case "openInSplit":
+            if let path = payload["path"] as? String {
+                handleOpenInSplit(path: path)
+            }
+
+        case "saveSplitDocument":
+            handleSaveSplitDocument(payload)
 
         case "startWindowDrag":
             if let event = NSApp.currentEvent {
@@ -844,7 +951,31 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             }
         }
 
-        if isActive && isWebReady {
+        if isActive && isWebReady && targetTab == nil {
+            webView.evaluateJavaScript("window.JuiceApp ? window.JuiceApp.getSaveTarget() : { target: 'primary' }") { [weak self] targetRes, _ in
+                guard let self else {
+                    completion?(false)
+                    return
+                }
+                if !forceSaveAs,
+                   let dict = targetRes as? [String: Any],
+                   (dict["target"] as? String) == "split",
+                   let splitPath = dict["path"] as? String,
+                   let splitContent = dict["content"] as? String {
+                    let ok = self.writeSplitDocument(path: splitPath, content: splitContent, silent: false)
+                    completion?(ok)
+                    return
+                }
+                self.webView.evaluateJavaScript("window.JuiceApp ? window.JuiceApp.getContent() : ''") { [weak self] result, _ in
+                    guard let self else {
+                        completion?(false)
+                        return
+                    }
+                    let text = (self.tabManager.activeTabID == expectedID ? (result as? String) : nil) ?? tab.doc.content
+                    proceedWithText(text)
+                }
+            }
+        } else if isActive && isWebReady {
             webView.evaluateJavaScript("window.JuiceApp ? window.JuiceApp.getContent() : ''") { [weak self] result, _ in
                 guard let self else {
                     completion?(false)
@@ -856,6 +987,167 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         } else {
             proceedWithText(tab.doc.content)
         }
+    }
+
+    // MARK: - Stdin / CLI / Native Context Menu / Split View
+    func openStdinDocument(content: String, title: String?) {
+        let action: () -> Void = { [weak self] in
+            guard let self else { return }
+            let tab = self.tabManager.newUntitledTab(content: content, isWelcomePlaceholder: false)
+            if let customTitle = title, !customTitle.isEmpty {
+                tab.doc.customTitle = customTitle
+            }
+            tab.doc.isDirty = !content.isEmpty
+            self.pushActiveDocumentToWeb()
+            self.execEditorCommand("showToast", arg: "已从终端标准输入打开")
+            self.scheduleSessionSave()
+        }
+        if isWebReady { action() } else { pendingLoads.append(action) }
+    }
+
+    private func handleOpenInSplit(path: String) {
+        let url = URL(fileURLWithPath: path)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            execEditorCommand("showToast", arg: "文件不存在")
+            return
+        }
+        do {
+            let doc = DocumentModel()
+            let content = try doc.load(from: url)
+            let payload: [String: Any] = [
+                "path": url.path,
+                "baseDir": doc.baseDirectoryPath,
+                "title": doc.title,
+                "content": content,
+                "mode": "readonly"
+            ]
+            callJS("window.JuiceApp && window.JuiceApp.openSecondaryDocument(\(jsonString(payload)));")
+        } catch {
+            showAlert(title: "无法在分屏中打开文件", message: error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    private func writeSplitDocument(path: String, content: String, silent: Bool) -> Bool {
+        let url = URL(fileURLWithPath: path)
+        do {
+            let doc = DocumentModel(fileURL: url)
+            _ = try doc.save(content: content, to: url, lineEnding: Preferences.shared.lineEnding)
+            let payload: [String: Any] = ["path": url.path, "silent": silent]
+            callJS("window.JuiceApp && window.JuiceApp.markSplitSaved(\(jsonString(payload)));")
+            return true
+        } catch {
+            showAlert(title: "保存分屏文档失败", message: error.localizedDescription)
+            return false
+        }
+    }
+
+    private func handleSaveSplitDocument(_ payload: [String: Any]) {
+        guard let path = payload["path"] as? String,
+              let content = payload["content"] as? String else { return }
+        let silent = (payload["silent"] as? Bool) ?? false
+        writeSplitDocument(path: path, content: content, silent: silent)
+    }
+
+    private func handleShowContextMenu(_ payload: [String: Any]) {
+        guard let menuId = payload["menuId"] as? String,
+              let rawItems = payload["items"] as? [[String: Any]],
+              let view = self.webView else { return }
+        activeContextMenuID = menuId
+        let meta = payload["meta"] as? [String: Any] ?? [:]
+
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for raw in rawItems {
+            let type = (raw["type"] as? String) ?? "normal"
+            if type == "separator" {
+                menu.addItem(.separator())
+                continue
+            }
+            let title = (raw["label"] as? String) ?? ""
+            let itemId = (raw["id"] as? String) ?? ""
+            let enabled = (raw["enabled"] as? Bool) ?? true
+            let checked = (raw["checked"] as? Bool) ?? false
+            let item = NSMenuItem(title: title, action: #selector(handleNativeContextMenuItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = ["menuId": menuId, "itemId": itemId]
+            item.isEnabled = enabled
+            item.state = checked ? .on : .off
+            if let symbol = Self.sfSymbolName(for: title) {
+                item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            }
+            menu.addItem(item)
+        }
+
+        // Native macOS Dictionary Lookup & System Share Sheet additions
+        let selectedText = ((meta["selectedText"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let filePath = ((meta["filePath"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !selectedText.isEmpty || !filePath.isEmpty {
+            menu.addItem(.separator())
+        }
+        if !selectedText.isEmpty {
+            let short = selectedText.count > 18 ? String(selectedText.prefix(18)) + "…" : selectedText
+            let lookupItem = NSMenuItem(title: "在词典中查询“\(short)”", action: #selector(handleNativeLookup(_:)), keyEquivalent: "")
+            lookupItem.target = self
+            lookupItem.representedObject = selectedText
+            lookupItem.image = NSImage(systemSymbolName: "book", accessibilityDescription: nil)
+            menu.addItem(lookupItem)
+
+            let shareItem = NSMenuItem(title: "共享选中文本…", action: #selector(handleNativeShare(_:)), keyEquivalent: "")
+            shareItem.target = self
+            shareItem.representedObject = [selectedText]
+            shareItem.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)
+            menu.addItem(shareItem)
+        } else if !filePath.isEmpty, FileManager.default.fileExists(atPath: filePath) {
+            let shareItem = NSMenuItem(title: "共享文件…", action: #selector(handleNativeShare(_:)), keyEquivalent: "")
+            shareItem.target = self
+            shareItem.representedObject = [URL(fileURLWithPath: filePath)]
+            shareItem.image = NSImage(systemSymbolName: "square.and.arrow.up", accessibilityDescription: nil)
+            menu.addItem(shareItem)
+        }
+
+        let x = CGFloat((payload["x"] as? NSNumber)?.doubleValue ?? 0)
+        let y = CGFloat((payload["y"] as? NSNumber)?.doubleValue ?? 0)
+        let pointInView = NSPoint(x: x, y: view.isFlipped ? y : (view.bounds.height - y))
+        menu.popUp(positioning: nil, at: pointInView, in: view)
+    }
+
+    private static func sfSymbolName(for title: String) -> String? {
+        if title.contains("翻译") { return "character.bubble" }
+        if title.contains("AI 询问") { return "sparkles" }
+        if title.contains("分屏") { return "rectangle.split.2x1" }
+        if title.contains("访达") { return "folder" }
+        if title.contains("废纸篓") { return "trash" }
+        if title.contains("重命名") { return "pencil" }
+        if title.contains("复制") { return "doc.on.doc" }
+        if title.contains("剪切") { return "scissors" }
+        if title.contains("粘贴") { return "doc.on.clipboard" }
+        if title.contains("查找") { return "magnifyingglass" }
+        if title.contains("放大预览") { return "arrow.up.left.and.arrow.down.right" }
+        return nil
+    }
+
+    @objc private func handleNativeContextMenuItem(_ sender: NSMenuItem) {
+        guard let info = sender.representedObject as? [String: String],
+              let menuId = info["menuId"],
+              let itemId = info["itemId"],
+              menuId == activeContextMenuID else { return }
+        let payload = jsonString(["menuId": menuId, "itemId": itemId])
+        callJS("window.JuiceApp && window.JuiceApp.onContextMenuSelect(\(payload));")
+    }
+
+    @objc private func handleNativeLookup(_ sender: NSMenuItem) {
+        guard let term = sender.representedObject as? String,
+              let encoded = term.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+              let url = URL(string: "dict://\(encoded)") else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func handleNativeShare(_ sender: NSMenuItem) {
+        guard let items = sender.representedObject as? [Any], !items.isEmpty, let view = webView else { return }
+        let picker = NSSharingServicePicker(items: items)
+        let loc = view.convert(window?.mouseLocationOutsideOfEventStream ?? NSPoint(x: view.bounds.midX, y: view.bounds.midY), from: nil)
+        picker.show(relativeTo: NSRect(x: loc.x, y: loc.y, width: 1, height: 1), of: view, preferredEdge: .minY)
     }
 
     private func notifySaved(tab: EditorTab, url: URL, silent: Bool = false) {
@@ -1954,7 +2246,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
     }
 
     func checkForUpdates(silentIfLatest: Bool = false, showModal: Bool = false) {
-        let currentVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.1.0"
+        let currentVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.2.0"
         guard let url = URL(string: "https://api.github.com/repos/cht-ux/JuiceMD/releases/latest") else { return }
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")

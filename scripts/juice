@@ -1,0 +1,209 @@
+#!/bin/sh
+set -eu
+
+# JuiceMD CLI launcher:
+#   juice                Open or activate JuiceMD
+#   juice .              Open current directory as workspace
+#   juice README.md:42   Open file and jump to line 42
+#   juice -n <path>      Open in a new window
+#   git diff | juice     Pipe stdin into a new untitled Markdown tab
+#   juice --title "Diff" -  Pipe stdin with a custom tab title
+
+APP_BUNDLE="JuiceMD"
+NEW_WINDOW=0
+CUSTOM_TITLE=""
+FORCE_STDIN=0
+POSITIONAL=""
+
+urlencode() {
+    printf '%s' "$1" | LC_ALL=C awk '
+        BEGIN {
+            for (i = 0; i < 256; i++) ord[sprintf("%c", i)] = i
+        }
+        {
+            s = $0
+            out = ""
+            for (i = 1; i <= length(s); i++) {
+                c = substr(s, i, 1)
+                if (c ~ /[a-zA-Z0-9.~_-]/) {
+                    out = out c
+                } else if (c == " ") {
+                    out = out "%20"
+                } else {
+                    out = out sprintf("%%%02X", ord[c])
+                }
+            }
+            if (NR > 1) printf "%%0A"
+            printf "%s", out
+        }
+    '
+}
+
+resolve_app_bundle() {
+    SELF="$0"
+    while [ -L "$SELF" ]; do
+        LINK="$(readlink "$SELF")"
+        case "$LINK" in
+            /*) SELF="$LINK" ;;
+            *) SELF="$(dirname "$SELF")/$LINK" ;;
+        esac
+    done
+    SELF_DIR="$(cd "$(dirname "$SELF")" && pwd)"
+    CANDIDATE="$(cd "$SELF_DIR/../.." 2>/dev/null && pwd || true)"
+    if [ -n "$CANDIDATE" ] && [ -d "$CANDIDATE" ] && [ "${CANDIDATE%.app}" != "$CANDIDATE" ]; then
+        printf '%s' "$CANDIDATE"
+        return 0
+    fi
+    if [ -d "/Applications/JuiceMD.app" ]; then
+        printf '%s' "/Applications/JuiceMD.app"
+        return 0
+    fi
+    printf '%s' "$APP_BUNDLE"
+}
+
+open_juice_url() {
+    URL="$1"
+    TARGET_APP="$(resolve_app_bundle)"
+    if [ -d "$TARGET_APP" ]; then
+        open -a "$TARGET_APP" "$URL"
+    else
+        open -a "$APP_BUNDLE" "$URL"
+    fi
+}
+
+print_help() {
+    cat <<'EOF'
+JuiceMD CLI — 轻量级 Markdown 阅读与写作器
+
+用法:
+  juice                     打开或激活 JuiceMD
+  juice <文件|目录>          打开文件或文件夹工作区
+  juice <文件>:<行号>        打开文件并跳转到指定行
+  juice -n <文件|目录>       在新窗口中打开
+  git diff | juice          将终端输出流作为新标签页渲染
+  juice --title "名称" -     指定新标签页标题并读取标准输入
+
+选项:
+  -n, --new-window          在新窗口中打开
+  -t, --title <标题>         为 stdin 管道内容指定标签页标题
+  -h, --help                显示帮助
+  -v, --version             显示版本
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help)
+            print_help
+            exit 0
+            ;;
+        -v|--version)
+            TARGET_APP="$(resolve_app_bundle)"
+            if [ -f "$TARGET_APP/Contents/Info.plist" ]; then
+                VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$TARGET_APP/Contents/Info.plist" 2>/dev/null || echo "2.2.0")"
+                echo "JuiceMD $VER"
+            else
+                echo "JuiceMD 2.2.0"
+            fi
+            exit 0
+            ;;
+        -n|--new-window)
+            NEW_WINDOW=1
+            shift
+            ;;
+        -t|--title)
+            if [ $# -lt 2 ]; then
+                echo "juice: --title 需要一个参数" >&2
+                exit 1
+            fi
+            CUSTOM_TITLE="$2"
+            shift 2
+            ;;
+        -)
+            FORCE_STDIN=1
+            shift
+            ;;
+        --)
+            shift
+            while [ $# -gt 0 ]; do
+                POSITIONAL="${POSITIONAL}${POSITIONAL:+
+}$1"
+                shift
+            done
+            ;;
+        -*)
+            echo "juice: 未知选项 $1（运行 juice --help 查看用法）" >&2
+            exit 1
+            ;;
+        *)
+            POSITIONAL="${POSITIONAL}${POSITIONAL:+
+}$1"
+            shift
+            ;;
+    esac
+done
+
+# Read stdin if piped with no file args or explicit `-`
+if [ "$FORCE_STDIN" -eq 1 ] || { [ -z "$POSITIONAL" ] && [ ! -t 0 ]; }; then
+    TMP_FILE="$(mktemp "${TMPDIR:-/tmp}/juicemd-stdin-XXXXXX")"
+    TMP_MD="${TMP_FILE}.md"
+    mv "$TMP_FILE" "$TMP_MD"
+    chmod 600 "$TMP_MD"
+    cat > "$TMP_MD"
+    QUERY="stdin=$(urlencode "$TMP_MD")&newWindow=$NEW_WINDOW"
+    if [ -n "$CUSTOM_TITLE" ]; then
+        QUERY="${QUERY}&title=$(urlencode "$CUSTOM_TITLE")"
+    fi
+    open_juice_url "juicemd://open?${QUERY}"
+    exit 0
+fi
+
+if [ -z "$POSITIONAL" ]; then
+    TARGET_APP="$(resolve_app_bundle)"
+    if [ -d "$TARGET_APP" ]; then
+        open -a "$TARGET_APP"
+    else
+        open -a "$APP_BUNDLE"
+    fi
+    exit 0
+fi
+
+OLD_IFS="$IFS"
+IFS='
+'
+for ARG in $POSITIONAL; do
+    LINE_NUM=""
+    RAW_PATH="$ARG"
+
+    if [ ! -e "$RAW_PATH" ]; then
+        case "$RAW_PATH" in
+            *:[0-9]*)
+                MAYBE_LINE="${RAW_PATH##*:}"
+                MAYBE_BASE="${RAW_PATH%:*}"
+                if [ -n "$MAYBE_BASE" ] && [ -e "$MAYBE_BASE" ]; then
+                    RAW_PATH="$MAYBE_BASE"
+                    LINE_NUM="$MAYBE_LINE"
+                fi
+                ;;
+        esac
+    fi
+
+    if [ -d "$RAW_PATH" ]; then
+        ABS_PATH="$(cd "$RAW_PATH" && pwd)"
+    elif [ -e "$RAW_PATH" ]; then
+        DIR_PART="$(cd "$(dirname "$RAW_PATH")" && pwd)"
+        ABS_PATH="${DIR_PART}/$(basename "$RAW_PATH")"
+    else
+        case "$RAW_PATH" in
+            /*) ABS_PATH="$RAW_PATH" ;;
+            *) ABS_PATH="$(pwd)/$RAW_PATH" ;;
+        esac
+    fi
+
+    QUERY="path=$(urlencode "$ABS_PATH")&newWindow=$NEW_WINDOW"
+    if [ -n "$LINE_NUM" ]; then
+        QUERY="${QUERY}&line=${LINE_NUM}"
+    fi
+    open_juice_url "juicemd://open?${QUERY}"
+done
+IFS="$OLD_IFS"

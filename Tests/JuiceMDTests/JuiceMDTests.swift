@@ -713,4 +713,33 @@ final class JuiceMDTests: XCTestCase {
         XCTAssertEqual(merged.tabs[2].path, fB)
         XCTAssertEqual(merged.activeIndex, 2)
     }
+
+    func testJuiceURLAndFileLineParsingAndDocumentCustomTitle() throws {
+        let openFileURL = URL(string: "juicemd://open?path=%2Ftmp%2FREADME.md&line=42&newWindow=1")!
+        let parsedFile = JuiceLaunchRequest.parseURL(openFileURL)
+        XCTAssertEqual(parsedFile, JuiceLaunchRequest(kind: .path(path: "/tmp/README.md", line: 42), newWindow: true))
+
+        let stdinURL = URL(string: "juicemd://open?stdin=%2Ftmp%2Fjuicemd-stdin-abc.md&title=Git%20Diff")!
+        let parsedStdin = JuiceLaunchRequest.parseURL(stdinURL)
+        XCTAssertEqual(parsedStdin, JuiceLaunchRequest(kind: .stdin(tempPath: "/tmp/juicemd-stdin-abc.md", title: "Git Diff"), newWindow: false))
+
+        XCTAssertNil(JuiceLaunchRequest.parseURL(URL(string: "https://example.com")!))
+        XCTAssertNil(JuiceLaunchRequest.parseURL(URL(string: "juicemd://unknown?path=/tmp/a.md")!))
+
+        let splitLine = JuiceLaunchRequest.parsePathAndLine("/nonexistent/docs/guide.md:108", fileExists: { _ in false })
+        XCTAssertEqual(splitLine.path, "/nonexistent/docs/guide.md")
+        XCTAssertEqual(splitLine.line, 108)
+
+        let literalColon = JuiceLaunchRequest.parsePathAndLine("/existing/file:42", fileExists: { _ in true })
+        XCTAssertEqual(literalColon.path, "/existing/file:42")
+        XCTAssertNil(literalColon.line)
+
+        let winDrive = JuiceLaunchRequest.parsePathAndLine("C:123", fileExists: { _ in false })
+        XCTAssertEqual(winDrive.path, "C:123")
+        XCTAssertNil(winDrive.line)
+
+        let stdinDoc = DocumentModel(content: "# piped")
+        stdinDoc.customTitle = "终端输入.md"
+        XCTAssertEqual(stdinDoc.title, "终端输入.md")
+    }
 }

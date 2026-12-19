@@ -16,6 +16,7 @@ class DocumentModel {
     constructor(filePath = null, content = '') {
         this.filePath = filePath ? path.resolve(filePath) : null;
         this.content = content;
+        this.customTitle = null;
         this.isDirty = false;
         this.detectedLineEnding = '\n';
         this.selfSaveIgnoreMs = 900;
@@ -34,7 +35,7 @@ class DocumentModel {
     }
 
     get title() {
-        return this.filePath ? path.basename(this.filePath) : '未命名.md';
+        return this.filePath ? path.basename(this.filePath) : (this.customTitle || '未命名.md');
     }
 
     get baseDirectoryPath() {
@@ -1231,8 +1232,74 @@ const MediaExportUtils = {
     }
 };
 
+/**
+ * Returns true when running on Windows 11 Build 22621 (22H2) or newer,
+ * where Electron's `backgroundMaterial: 'mica'` is natively supported.
+ */
+function isWindows11MicaSupported(platform, release) {
+    if (platform !== 'win32') return false;
+    const parts = String(release || '').split('.').map(n => parseInt(n, 10) || 0);
+    const major = parts[0] || 0;
+    const build = parts[2] || 0;
+    return major > 10 || (major === 10 && build >= 22621);
+}
+
+/**
+ * Parses `juicemd://open?path=...&line=42&stdin=...&title=...&newWindow=1`.
+ */
+function parseJuiceURL(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    let parsed;
+    try {
+        parsed = new URL(rawUrl);
+    } catch {
+        return null;
+    }
+    if (parsed.protocol !== 'juicemd:') return null;
+    const host = (parsed.hostname || '').toLowerCase();
+    const pathname = (parsed.pathname || '').replace(/^\/+|\/+$/g, '').toLowerCase();
+    if (host !== 'open' && !(host === '' && pathname === 'open')) return null;
+
+    const newWindowRaw = (parsed.searchParams.get('newWindow') || '').toLowerCase();
+    const newWindow = newWindowRaw === '1' || newWindowRaw === 'true';
+
+    const stdinPath = (parsed.searchParams.get('stdin') || '').trim();
+    if (stdinPath) {
+        const title = (parsed.searchParams.get('title') || '').trim() || null;
+        return { kind: 'stdin', tempPath: stdinPath, title, newWindow };
+    }
+
+    const targetPath = (parsed.searchParams.get('path') || '').trim();
+    if (targetPath) {
+        const lineRaw = parseInt(parsed.searchParams.get('line') || '', 10);
+        const line = Number.isFinite(lineRaw) && lineRaw > 0 ? lineRaw : null;
+        return { kind: 'path', path: targetPath, line, newWindow };
+    }
+
+    return null;
+}
+
+/**
+ * Splits optional trailing `:line` without breaking Windows drive letters like `C:\a\b.md`.
+ */
+function parseFilePathWithLine(rawArg, fileExists = (p) => fs.existsSync(p)) {
+    const str = String(rawArg || '');
+    if (!str) return { path: '', line: null };
+    if (fileExists(str)) return { path: str, line: null };
+
+    const m = str.match(/^(.+):([1-9][0-9]*)$/);
+    if (!m) return { path: str, line: null };
+    const base = m[1];
+    // Reject single-char drive letter match like "C" in "C:123"
+    if (base.length <= 1) return { path: str, line: null };
+    return { path: base, line: parseInt(m[2], 10) };
+}
+
 module.exports = {
     normalizePathForCompare,
+    isWindows11MicaSupported,
+    parseJuiceURL,
+    parseFilePathWithLine,
     DocumentModel,
     EditorTab,
     TabManager,

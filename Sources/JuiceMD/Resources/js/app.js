@@ -190,6 +190,23 @@
         tabStrip: document.getElementById('tab-strip'),
         btnNewTab: document.getElementById('btn-new-tab'),
         readonlyPill: document.getElementById('readonly-pill'),
+        btnSplitToggle: document.getElementById('btn-split-toggle'),
+        splitContainer: document.getElementById('editor-split-container'),
+        primaryPane: document.getElementById('primary-pane'),
+        splitResizer: document.getElementById('split-resizer'),
+        secondaryPane: document.getElementById('secondary-pane'),
+        splitPaneDot: document.getElementById('split-pane-dot'),
+        splitPaneTitle: document.getElementById('split-pane-title'),
+        splitPaneBadge: document.getElementById('split-pane-badge'),
+        btnSplitModePreview: document.getElementById('btn-split-mode-preview'),
+        btnSplitModeSource: document.getElementById('btn-split-mode-source'),
+        btnSplitModeReadonly: document.getElementById('btn-split-mode-readonly'),
+        btnSplitClose: document.getElementById('btn-split-close'),
+        splitEditorScroller: document.getElementById('split-editor-scroller'),
+        splitWriteEl: document.getElementById('split-write'),
+        splitSourceView: document.getElementById('split-source-view'),
+        splitSourceGutter: document.getElementById('split-source-gutter'),
+        splitSourceTextarea: document.getElementById('split-source-textarea'),
 
         editorScroller: document.getElementById('editor-scroller'),
         writeEl: document.getElementById('write'),
@@ -273,6 +290,20 @@
         return 'juicemd-local://asset?' + params.toString();
     }
 
+    let focusedPane = 'primary';
+    let splitState = {
+        open: false,
+        synced: true, // true: mirror current document; false: independent file
+        mode: 'source', // 'preview' | 'source' | 'readonly'
+        path: null,
+        baseDir: null,
+        title: '',
+        dirty: false,
+        ratio: 50
+    };
+    let isSyncingFromPrimary = false;
+    let isSyncingFromSplit = false;
+
     // Initialize Typora Editor
     let contentSyncTimer = null;
     const editor = new global.TyporaEditor({
@@ -282,6 +313,7 @@
         sourceTextarea: el.sourceTextarea,
         sourceGutter: el.sourceGutter,
         resolveAssetUrl,
+        shouldHandlePaste: () => focusedPane !== 'secondary',
         onToast: showToast,
         onCopyText: (text) => sendToNative('copyText', { text }),
         onOpenLightbox: (item) => openLightbox(item),
@@ -308,8 +340,178 @@
                     sendToNative('contentChanged', { content: markdown });
                 }, 150);
             }
+            if (splitState.open && splitState.synced && !isSyncingFromSplit && splitEditor) {
+                isSyncingFromPrimary = true;
+                splitEditor.loadMarkdown(markdown, false);
+                isSyncingFromPrimary = false;
+            }
         }
     });
+
+    // Secondary Typora Editor for Side-by-Side Split View
+    const splitEditor = el.splitWriteEl ? new global.TyporaEditor({
+        writeEl: el.splitWriteEl,
+        scrollerEl: el.splitEditorScroller,
+        sourceViewEl: el.splitSourceView,
+        sourceTextarea: el.splitSourceTextarea,
+        sourceGutter: el.splitSourceGutter,
+        resolveAssetUrl: (src) => {
+            if (!src) return '';
+            const trimmed = src.trim();
+            if (/^(https?:|data:|blob:|juicemd-local:)/i.test(trimmed)) return trimmed;
+            const base = (splitState.synced ? state.baseDir : splitState.baseDir) || state.workspaceRoot || '';
+            return 'juicemd-local://asset?' + new URLSearchParams({ src: trimmed, base }).toString();
+        },
+        shouldHandlePaste: () => splitState.open && focusedPane === 'secondary',
+        onToast: showToast,
+        onCopyText: (text) => sendToNative('copyText', { text }),
+        onOpenLightbox: (item) => openLightbox(item),
+        onCopyDiagramSvg: (svgEl) => copyDiagramSvg(svgEl),
+        onPasteImage: (payload) => sendToNative('savePastedImage', payload),
+        onOpenLink: (href) => {
+            sendToNative('openLink', { href, baseDir: (splitState.synced ? state.baseDir : splitState.baseDir) || '' });
+        },
+        onChange: (markdown, isDirty) => {
+            if (!splitState.open || !isDirty || isSyncingFromPrimary) return;
+            if (splitState.synced) {
+                isSyncingFromSplit = true;
+                editor.loadMarkdown(markdown, false);
+                isSyncingFromSplit = false;
+                updateStats(markdown);
+                setDirty(true);
+                clearTimeout(contentSyncTimer);
+                contentSyncTimer = setTimeout(() => {
+                    sendToNative('contentChanged', { content: markdown });
+                }, 150);
+            } else {
+                splitState.dirty = true;
+                updateSplitHeader();
+            }
+        }
+    }) : null;
+
+    function setFocusedPane(pane) {
+        focusedPane = pane === 'secondary' && splitState.open ? 'secondary' : 'primary';
+        if (el.primaryPane) el.primaryPane.classList.toggle('is-focused', focusedPane === 'primary');
+        if (el.secondaryPane) el.secondaryPane.classList.toggle('is-focused', focusedPane === 'secondary');
+    }
+
+    function updateSplitHeader() {
+        if (!el.splitPaneTitle || !el.splitPaneBadge || !el.splitPaneDot) return;
+        const displayTitle = splitState.synced ? (state.title || '当前文档') : (splitState.title || '分屏文档');
+        el.splitPaneTitle.textContent = displayTitle;
+        el.splitPaneBadge.textContent = splitState.synced ? '同步' : '独立';
+        el.splitPaneDot.classList.toggle('hidden', !splitState.dirty || splitState.synced);
+        if (el.btnSplitModePreview) el.btnSplitModePreview.classList.toggle('is-active', splitState.mode === 'preview');
+        if (el.btnSplitModeSource) el.btnSplitModeSource.classList.toggle('is-active', splitState.mode === 'source');
+        if (el.btnSplitModeReadonly) el.btnSplitModeReadonly.classList.toggle('is-active', splitState.mode === 'readonly');
+    }
+
+    function applySplitMode(mode) {
+        if (!splitEditor) return;
+        splitState.mode = ['preview', 'source', 'readonly'].includes(mode) ? mode : 'source';
+        if (splitState.mode === 'source') {
+            splitEditor.setReadOnly(false);
+            splitEditor.setSourceMode(true);
+        } else if (splitState.mode === 'readonly') {
+            splitEditor.setSourceMode(false);
+            splitEditor.setReadOnly(true);
+        } else {
+            splitEditor.setSourceMode(false);
+            splitEditor.setReadOnly(false);
+        }
+        updateSplitHeader();
+    }
+
+    function openSplitView(opts = {}) {
+        if (!splitEditor || !el.splitContainer || !el.secondaryPane || !el.splitResizer) return;
+        splitState.open = true;
+        el.splitContainer.classList.add('is-split');
+        el.splitContainer.style.setProperty('--split-primary-width', splitState.ratio + '%');
+        el.secondaryPane.classList.remove('hidden');
+        el.splitResizer.classList.remove('hidden');
+        if (el.btnSplitToggle) el.btnSplitToggle.classList.add('is-active');
+
+        if (opts.synced === false && typeof opts.content === 'string') {
+            splitState.synced = false;
+            splitState.path = opts.path || null;
+            splitState.baseDir = opts.baseDir || null;
+            splitState.title = opts.title || pathBasename(opts.path) || '分屏文档';
+            splitState.dirty = false;
+            isSyncingFromPrimary = true;
+            splitEditor.loadMarkdown(opts.content, true);
+            isSyncingFromPrimary = false;
+            applySplitMode(opts.mode || 'readonly');
+            if (el.splitEditorScroller) el.splitEditorScroller.scrollTop = 0;
+            setFocusedPane('secondary');
+        } else {
+            splitState.synced = true;
+            splitState.path = null;
+            splitState.baseDir = null;
+            splitState.title = '';
+            splitState.dirty = false;
+            isSyncingFromPrimary = true;
+            splitEditor.loadMarkdown(editor.getMarkdown(), true);
+            isSyncingFromPrimary = false;
+            applySplitMode(opts.mode || (editor.sourceMode ? 'preview' : 'source'));
+        }
+        updateSplitHeader();
+    }
+
+    function closeSplitView() {
+        if (!el.splitContainer || !el.secondaryPane || !el.splitResizer) return;
+        if (!splitState.open) return;
+        if (!splitState.synced && splitState.dirty && splitState.path) {
+            sendToNative('saveSplitDocument', { path: splitState.path, content: splitEditor.getMarkdown(), silent: true });
+        }
+        splitState.open = false;
+        splitState.dirty = false;
+        el.splitContainer.classList.remove('is-split');
+        el.secondaryPane.classList.add('hidden');
+        el.splitResizer.classList.add('hidden');
+        if (el.btnSplitToggle) el.btnSplitToggle.classList.remove('is-active');
+        setFocusedPane('primary');
+    }
+
+    function toggleSplitView() {
+        if (splitState.open) {
+            closeSplitView();
+            showToast('已关闭左右分屏');
+        } else {
+            openSplitView({ synced: true });
+            showToast('已开启左右分屏（源码同步）');
+        }
+    }
+
+    if (el.primaryPane) el.primaryPane.addEventListener('mousedown', () => setFocusedPane('primary'));
+    if (el.secondaryPane) el.secondaryPane.addEventListener('mousedown', () => setFocusedPane('secondary'));
+    if (el.btnSplitToggle) el.btnSplitToggle.addEventListener('click', toggleSplitView);
+    if (el.btnSplitClose) el.btnSplitClose.addEventListener('click', closeSplitView);
+    if (el.btnSplitModePreview) el.btnSplitModePreview.addEventListener('click', () => applySplitMode('preview'));
+    if (el.btnSplitModeSource) el.btnSplitModeSource.addEventListener('click', () => applySplitMode('source'));
+    if (el.btnSplitModeReadonly) el.btnSplitModeReadonly.addEventListener('click', () => applySplitMode('readonly'));
+
+    if (el.splitResizer && el.splitContainer) {
+        let splitDragging = false;
+        el.splitResizer.addEventListener('mousedown', (e) => {
+            e.preventDefault();
+            splitDragging = true;
+            el.splitResizer.classList.add('is-dragging');
+        });
+        window.addEventListener('mousemove', (e) => {
+            if (!splitDragging) return;
+            const rect = el.splitContainer.getBoundingClientRect();
+            if (rect.width <= 0) return;
+            const pct = ((e.clientX - rect.left) / rect.width) * 100;
+            splitState.ratio = Math.max(25, Math.min(75, pct));
+            el.splitContainer.style.setProperty('--split-primary-width', splitState.ratio.toFixed(2) + '%');
+        });
+        window.addEventListener('mouseup', () => {
+            if (!splitDragging) return;
+            splitDragging = false;
+            el.splitResizer.classList.remove('is-dragging');
+        });
+    }
 
     // Initialize Immersive Bilingual Reading Manager
     const bilingual = global.BilingualManager ? new global.BilingualManager({
@@ -348,32 +550,65 @@
         }
     }) : null;
 
-    // Right-click context menu on editor text selection
+    // Right-click native context menu on editor area
     el.writeEl.addEventListener('contextmenu', (e) => {
-        if (!selectionToolbar) return;
-        const target = selectionToolbar._captureSelection();
-        if (!target) return;
+        const target = selectionToolbar ? selectionToolbar._captureSelection() : null;
         e.preventDefault();
-        selectionToolbar.currentTarget = target;
-        const items = [
-            { label: formatShortcutText('翻译选中内容 (⌥T)'), onClick: () => selectionToolbar.triggerTranslateShortcut() },
-            { label: formatShortcutText('AI 询问选中内容 (⌥A)'), onClick: () => selectionToolbar.triggerAskShortcut() },
-            { sep: true },
-            { label: '复制', onClick: () => selectionToolbar._executeAction('copy') }
-        ];
-        if (!editor.readOnly) {
-            items.push({ label: '剪切', onClick: () => selectionToolbar._executeAction('cut') });
-            items.push({ label: '粘贴替换', onClick: () => selectionToolbar._executeAction('paste') });
+        if (target && selectionToolbar) {
+            selectionToolbar.currentTarget = target;
+            const items = [
+                { label: formatShortcutText('翻译选中内容 (⌥T)'), onClick: () => selectionToolbar.triggerTranslateShortcut() },
+                { label: formatShortcutText('AI 询问选中内容 (⌥A)'), onClick: () => selectionToolbar.triggerAskShortcut() },
+                { sep: true },
+                { label: '复制', onClick: () => selectionToolbar._executeAction('copy') }
+            ];
+            if (!editor.readOnly) {
+                items.push({ label: '剪切', onClick: () => selectionToolbar._executeAction('cut') });
+                items.push({ label: '粘贴替换', onClick: () => selectionToolbar._executeAction('paste') });
+                items.push({ sep: true });
+                items.push({ label: formatShortcutText('加粗 (⌘B)'), onClick: () => selectionToolbar._executeAction('bold') });
+                items.push({ label: formatShortcutText('倾斜 (⌘I)'), onClick: () => selectionToolbar._executeAction('italic') });
+                items.push({ label: formatShortcutText('下划线 (⌘U)'), onClick: () => selectionToolbar._executeAction('underline') });
+                items.push({ label: formatShortcutText('中划线 (⌘⇧X)'), onClick: () => selectionToolbar._executeAction('strike') });
+                items.push({ label: '清除格式', onClick: () => selectionToolbar._executeAction('clear') });
+            }
             items.push({ sep: true });
-            items.push({ label: formatShortcutText('加粗 (⌘B)'), onClick: () => selectionToolbar._executeAction('bold') });
-            items.push({ label: formatShortcutText('倾斜 (⌘I)'), onClick: () => selectionToolbar._executeAction('italic') });
-            items.push({ label: formatShortcutText('下划线 (⌘U)'), onClick: () => selectionToolbar._executeAction('underline') });
-            items.push({ label: formatShortcutText('中划线 (⌘⇧X)'), onClick: () => selectionToolbar._executeAction('strike') });
-            items.push({ label: '清除格式', onClick: () => selectionToolbar._executeAction('clear') });
+            items.push({ label: '在文档中查找', onClick: () => selectionToolbar._executeAction('find') });
+            showContextMenu(e.clientX, e.clientY, items, { selectedText: target.text || '' });
+            return;
         }
-        items.push({ sep: true });
-        items.push({ label: '在文档中查找', onClick: () => selectionToolbar._executeAction('find') });
-        showContextMenu(e.clientX, e.clientY, items);
+
+        const clickedLink = e.target.closest('a.md-link, .md-html-block a[href]');
+        if (clickedLink) {
+            const href = (clickedLink.dataset.href || clickedLink.getAttribute('href') || '').trim();
+            if (href) {
+                showContextMenu(e.clientX, e.clientY, [
+                    { label: '打开链接', onClick: () => sendToNative('openLink', { href, baseDir: state.baseDir || '' }) },
+                    { label: '复制链接地址', onClick: () => { editor._copyText(href); showToast('已复制链接地址'); } }
+                ], { linkURL: href });
+                return;
+            }
+        }
+
+        const clickedImg = e.target.closest('img.md-image, .md-html-block img');
+        if (clickedImg) {
+            const src = clickedImg.currentSrc || clickedImg.getAttribute('src') || '';
+            const alt = clickedImg.getAttribute('alt') || '图片预览';
+            showContextMenu(e.clientX, e.clientY, [
+                { label: '放大预览图片', onClick: () => openLightbox({ type: 'image', src, alt }) },
+                { label: '复制图片地址', onClick: () => { editor._copyText(clickedImg.getAttribute('src') || src); showToast('已复制图片地址'); } }
+            ]);
+            return;
+        }
+
+        showContextMenu(e.clientX, e.clientY, [
+            { label: editor.sourceMode ? '切换为实时预览' : '切换为源代码模式', onClick: toggleSourceMode },
+            { label: editor.readOnly ? '退出只读模式' : '切换为只读阅读模式', onClick: toggleReadOnly },
+            { label: splitState.open ? '关闭左右分屏' : '开启左右分屏', onClick: toggleSplitView },
+            { sep: true },
+            { label: '复制全文 Markdown', onClick: () => { editor._copyText(editor.getMarkdown()); showToast('已复制全文 Markdown'); } },
+            { label: formatShortcutText('查找... (⌘F)'), onClick: () => openFindBar(false) }
+        ]);
     });
 
     function setDirty(dirty) {
@@ -515,6 +750,7 @@
         }
         if (tab.path) {
             items.push({ sep: true });
+            items.push({ label: '在右侧分屏打开', onClick: () => sendToNative('openInSplit', { path: tab.path }) });
             items.push({
                 label: '复制文件路径',
                 onClick: () => {
@@ -524,7 +760,7 @@
             });
             items.push({ label: localizePlatformUI('在访达中显示'), onClick: () => sendToNative('revealInFinder', { path: tab.path }) });
         }
-        showContextMenu(x, y, items);
+        showContextMenu(x, y, items, { filePath: tab.path || '' });
     }
 
     if (el.btnNewTab) {
@@ -770,12 +1006,49 @@
         });
     }
 
-    // ==================== Context Menu ====================
+    // ==================== Context Menu (Native NSMenu / Electron Menu with Fallback) ====================
+    const hasNativeBridge = Boolean(
+        (global.juiceBridge && typeof global.juiceBridge.sendToNative === 'function') ||
+        (global.webkit && global.webkit.messageHandlers && global.webkit.messageHandlers.juicemd)
+    );
+    let activeMenuId = 0;
+    let pendingMenuCallbacks = new Map();
+
     function hideContextMenu() {
-        el.contextMenu.classList.add('hidden');
+        if (el.contextMenu) el.contextMenu.classList.add('hidden');
     }
 
-    function showContextMenu(x, y, items) {
+    function showContextMenu(x, y, items, meta = {}) {
+        if (hasNativeBridge) {
+            hideContextMenu();
+            const menuId = String(++activeMenuId);
+            pendingMenuCallbacks = new Map();
+            const serialized = items.map((item, idx) => {
+                if (item.sep) return { type: 'separator' };
+                const id = `m_${idx}`;
+                if (typeof item.onClick === 'function') {
+                    pendingMenuCallbacks.set(id, item.onClick);
+                }
+                return {
+                    id,
+                    type: 'normal',
+                    label: localizePlatformUI(item.label || ''),
+                    danger: Boolean(item.danger),
+                    enabled: item.enabled !== false,
+                    checked: Boolean(item.checked)
+                };
+            });
+            sendToNative('showContextMenu', {
+                menuId,
+                x: Math.round(x),
+                y: Math.round(y),
+                items: serialized,
+                meta
+            });
+            return;
+        }
+
+        if (!el.contextMenu) return;
         el.contextMenu.innerHTML = '';
         items.forEach(item => {
             if (item.sep) {
@@ -810,13 +1083,14 @@
             items.push({ sep: true });
         } else {
             items.push({ label: '打开', onClick: () => sendToNative('openFile', { path: node.path }) });
+            items.push({ label: '在右侧分屏打开', onClick: () => sendToNative('openInSplit', { path: node.path }) });
             items.push({ label: '重命名...', onClick: () => sendToNative('renameItem', { path: node.path }) });
             items.push({ sep: true });
         }
         items.push({ label: localizePlatformUI('在访达中显示'), onClick: () => sendToNative('revealInFinder', { path: node.path }) });
         items.push({ sep: true });
         items.push({ label: localizePlatformUI('移到废纸篓'), danger: true, onClick: () => sendToNative('trashItem', { path: node.path }) });
-        showContextMenu(x, y, items);
+        showContextMenu(x, y, items, { filePath: node.path });
     }
 
     // ==================== Theme & Zoom ====================
@@ -959,7 +1233,7 @@
         }
 
         if (typeof editor.updateEditorSettings === 'function') {
-            editor.updateEditorSettings({
+            const opts = {
                 autoPairBrackets: p.autoPairBrackets !== false,
                 tabSize,
                 bulletMarker: ['-', '*', '+'].includes(p.bulletMarker) ? p.bulletMarker : '-',
@@ -967,7 +1241,9 @@
                 defaultCodeLang: typeof p.defaultCodeLang === 'string' ? p.defaultCodeLang : '',
                 softBreakAsBr: p.softBreakAsBr !== false,
                 enableEmoji: p.enableEmoji !== false
-            });
+            };
+            editor.updateEditorSettings(opts);
+            if (splitEditor) splitEditor.updateEditorSettings(opts);
         }
     }
 
@@ -1155,22 +1431,34 @@
 
     (function initResizer() {
         let dragging = false;
+        let rafPending = false;
+        let lastWidth = 260;
         el.resizer.addEventListener('mousedown', (e) => {
             e.preventDefault();
             dragging = true;
             el.resizer.classList.add('is-dragging');
+            document.body.classList.add('is-resizing-sidebar');
         });
         window.addEventListener('mousemove', (e) => {
             if (!dragging) return;
-            const w = Math.max(180, Math.min(460, e.clientX));
+            const w = Math.max(180, Math.min(460, Math.round(e.clientX)));
+            lastWidth = w;
             document.documentElement.style.setProperty('--sidebar-width', w + 'px');
+            if (!rafPending) {
+                rafPending = true;
+                requestAnimationFrame(() => {
+                    rafPending = false;
+                    sendToNative('sidebarWidthChanged', { width: lastWidth, live: true });
+                });
+            }
         });
         window.addEventListener('mouseup', () => {
             if (!dragging) return;
             dragging = false;
             el.resizer.classList.remove('is-dragging');
-            const w = parseInt(getComputedStyle(el.sidebar).width, 10) || 260;
-            sendToNative('sidebarWidthChanged', { width: w });
+            document.body.classList.remove('is-resizing-sidebar');
+            const w = parseInt(getComputedStyle(el.sidebar).width, 10) || lastWidth;
+            sendToNative('sidebarWidthChanged', { width: w, live: false });
         });
     })();
 
@@ -1759,129 +2047,7 @@
         });
     }
 
-    // ==================== Unified App Settings Modal (⌘,) ====================
-    const settingsOverlay = document.getElementById('settings-overlay');
-    const settingsNavBtns = document.querySelectorAll('.settings-nav-btn');
-
-    // General tab refs
-    const setStartupBehavior = document.getElementById('set-startup-behavior');
-    const setSidebarOpenEl = document.getElementById('set-sidebar-open');
-    const setDefaultExt = document.getElementById('set-default-ext');
-    const setAutoSave = document.getElementById('set-auto-save');
-    const setAutoSaveDelayRow = document.getElementById('set-autosave-delay-row');
-    const setAutoSaveDelay = document.getElementById('set-auto-save-delay');
-    const setLineEnding = document.getElementById('set-line-ending');
-    const setExternalChange = document.getElementById('set-external-change');
-    const btnExportConfig = document.getElementById('btn-export-config');
-    const btnImportConfig = document.getElementById('btn-import-config');
-    const btnOpenDataDir = document.getElementById('btn-open-data-dir');
-    const btnOpenShortcuts = document.getElementById('btn-open-shortcuts');
-    const btnResetPrefs = document.getElementById('btn-reset-prefs');
-    const btnCheckUpdates = document.getElementById('btn-check-updates');
-    const setUpdateStatus = document.getElementById('set-update-status');
-    const btnDownloadUpdate = document.getElementById('btn-download-update');
-
-    // Appearance & Typography tab refs
-    const setFollowSystem = document.getElementById('set-follow-system');
-    const setAutoThemePair = document.getElementById('set-auto-theme-pair');
-    const setLightTheme = document.getElementById('set-light-theme');
-    const setDarkTheme = document.getElementById('set-dark-theme');
-    const setFontSlider = document.getElementById('set-font-slider');
-    const setFontVal = document.getElementById('set-font-val');
-    const setLineHeightSlider = document.getElementById('set-line-height-slider');
-    const setLineHeightVal = document.getElementById('set-line-height-val');
-    const setPageWidth = document.getElementById('set-page-width');
-    const setBodyFontPreset = document.getElementById('set-body-font-preset');
-    const setBodyFontCustom = document.getElementById('set-body-font-custom');
-    const setCodeFontPreset = document.getElementById('set-code-font-preset');
-    const setCodeFontCustom = document.getElementById('set-code-font-custom');
-    const setShowCodeLineNum = document.getElementById('set-show-code-linenum');
-    const setShowStatusStats = document.getElementById('set-show-status-stats');
-    const setCustomCSS = document.getElementById('set-custom-css');
-    const btnClearCustomCSS = document.getElementById('btn-clear-custom-css');
-
-    // Editor tab refs
-    const setDefaultReadOnly = document.getElementById('set-default-readonly');
-    const setAutoPair = document.getElementById('set-auto-pair');
-    const setTabSize = document.getElementById('set-tab-size');
-    const setBulletMarker = document.getElementById('set-bullet-marker');
-    const setSpellcheck = document.getElementById('set-spellcheck');
-    const setCodeWrap = document.getElementById('set-code-wrap');
-    const setDefaultCodeLang = document.getElementById('set-default-code-lang');
-    const setSoftBreak = document.getElementById('set-soft-break');
-    const setEnableEmoji = document.getElementById('set-enable-emoji');
-
-    // Image & Export tab refs
-    const setImageAction = document.getElementById('set-image-action');
-    const setImageCustomRow = document.getElementById('set-image-custom-row');
-    const setImageCustomFolder = document.getElementById('set-image-custom-folder');
-    const setEncodeImagePath = document.getElementById('set-encode-image-path');
-    const setPdfForceLight = document.getElementById('set-pdf-force-light');
-    const setPdfPageSize = document.getElementById('set-pdf-pagesize');
-    const setPdfMargin = document.getElementById('set-pdf-margin');
-    const setHtmlEmbedImages = document.getElementById('set-html-embed-images');
-
-    // Translation settings refs
-    const setTransApiKey = document.getElementById('set-trans-apikey');
-    const setApiKeyStatus = document.getElementById('set-apikey-status');
-    const btnToggleKeyVis = document.getElementById('btn-toggle-key-vis');
-    const btnClearKey = document.getElementById('btn-clear-key');
-    const setTransBaseURL = document.getElementById('set-trans-baseurl');
-    const setTransModelSelect = document.getElementById('set-trans-model-select');
-    const setTransModelCustom = document.getElementById('set-trans-model-custom');
-    const setTransLang = document.getElementById('set-trans-lang');
-    const setTransStyle = document.getElementById('set-trans-style');
-    const setTransPrompt = document.getElementById('set-trans-prompt');
-    const setTransTables = document.getElementById('set-trans-tables');
-    const setCacheStats = document.getElementById('set-cache-stats');
-    const setTestStatus = document.getElementById('set-test-status');
-
-    // AI Ask settings refs
-    const setAskReuseKey = document.getElementById('set-ask-reuse-key');
-    const setAskKeyBlock = document.getElementById('set-ask-key-block');
-    const setAskApiKey = document.getElementById('set-ask-apikey');
-    const setAskApiKeyStatus = document.getElementById('set-ask-apikey-status');
-    const btnToggleAskKeyVis = document.getElementById('btn-toggle-ask-key-vis');
-    const btnClearAskKey = document.getElementById('btn-clear-ask-key');
-    const setAskBaseURL = document.getElementById('set-ask-baseurl');
-    const setAskModelSelect = document.getElementById('set-ask-model-select');
-    const setAskModelCustom = document.getElementById('set-ask-model-custom');
-    const setAskPrompt = document.getElementById('set-ask-prompt');
-    const setAskContext = document.getElementById('set-ask-context');
-    const setAskTestStatus = document.getElementById('set-ask-test-status');
-
-    let settingsSelectedTheme = state.theme;
-    let settingsClearKeyFlag = false;
-    let settingsClearAskKeyFlag = false;
-    let settingsPreviewBackup = null;
-    let lastUpdateUrl = '';
-
-    function setFontSelector(selectEl, customEl, presetsObj, value) {
-        if (!selectEl || !customEl) return;
-        const val = typeof value === 'string' ? value.trim() : '';
-        if (!val) {
-            selectEl.value = '';
-            customEl.value = '';
-            customEl.classList.add('hidden');
-        } else if (Object.prototype.hasOwnProperty.call(presetsObj, val)) {
-            selectEl.value = val;
-            customEl.value = '';
-            customEl.classList.add('hidden');
-        } else {
-            selectEl.value = '__custom__';
-            customEl.value = val;
-            customEl.classList.remove('hidden');
-        }
-    }
-
-    function readFontSelector(selectEl, customEl) {
-        if (!selectEl) return '';
-        if (selectEl.value === '__custom__') {
-            return (customEl && customEl.value.trim()) || '';
-        }
-        return selectEl.value || '';
-    }
-
+    // ==================== Standalone Native Settings Window Bridge (⌘,) ====================
     function syncStateFromPrefs(prefs) {
         if (!prefs) return;
         if (typeof prefs.followSystemAppearance === 'boolean') state.followSystemAppearance = prefs.followSystemAppearance;
@@ -1930,569 +2096,11 @@
         }
     }
 
-    function rebuildModelOptions(selectEl, customEl, models, selectedModel) {
-        if (!selectEl || !customEl) return;
-        const list = Array.isArray(models) ? models.filter(Boolean) : [];
-        selectEl.innerHTML = '';
-
-        list.forEach(modelId => {
-            const opt = document.createElement('option');
-            opt.value = modelId;
-            opt.textContent = modelId;
-            selectEl.appendChild(opt);
-        });
-
-        const customOpt = document.createElement('option');
-        customOpt.value = '__custom__';
-        customOpt.textContent = list.length > 0 ? '自定义模型名称...' : '自定义模型（点击右上角拉取列表）';
-        selectEl.appendChild(customOpt);
-
-        const target = (selectedModel || '').trim();
-        if (target && list.includes(target)) {
-            selectEl.value = target;
-            customEl.value = '';
-            customEl.classList.add('hidden');
-        } else if (!target && list.length > 0) {
-            selectEl.value = list[0];
-            customEl.value = '';
-            customEl.classList.add('hidden');
-        } else {
-            selectEl.value = '__custom__';
-            customEl.value = target;
-            customEl.classList.remove('hidden');
-        }
-    }
-
-    function readModelSelector(selectEl, customEl) {
-        if (!selectEl) return '';
-        if (selectEl.value === '__custom__') {
-            return (customEl && customEl.value.trim()) || '';
-        }
-        return selectEl.value || '';
-    }
-
-    if (setTransModelSelect && setTransModelCustom) {
-        setTransModelSelect.addEventListener('change', () => {
-            setTransModelCustom.classList.toggle('hidden', setTransModelSelect.value !== '__custom__');
-            if (setTransModelSelect.value === '__custom__') setTransModelCustom.focus();
-        });
-    }
-    if (setAskModelSelect && setAskModelCustom) {
-        setAskModelSelect.addEventListener('change', () => {
-            setAskModelCustom.classList.toggle('hidden', setAskModelSelect.value !== '__custom__');
-            if (setAskModelSelect.value === '__custom__') setAskModelCustom.focus();
-        });
-    }
-
-    const SETTINGS_TABS = ['general', 'appearance', 'editor', 'mediaExport', 'translation', 'ask'];
-
-    function switchSettingsTab(tabName) {
-        const target = SETTINGS_TABS.includes(tabName) ? tabName : 'general';
-        settingsNavBtns.forEach(btn => btn.classList.toggle('is-active', btn.dataset.settingsTab === target));
-        SETTINGS_TABS.forEach(name => {
-            const pane = document.getElementById(`settings-pane-${name}`);
-            if (pane) pane.classList.toggle('is-active', name === target);
-        });
-    }
-
-    function populateSettingsForm(prefs) {
-        if (!prefs) return;
-        settingsSelectedTheme = prefs.theme || state.theme;
-        document.querySelectorAll('.settings-theme-card').forEach(c => {
-            c.classList.toggle('is-active', c.dataset.settingsTheme === settingsSelectedTheme);
-        });
-
-        // General
-        const startup = prefs.startupBehavior || state.startupBehavior || (prefs.restoreSession === false ? 'welcome' : 'restore');
-        if (setStartupBehavior) setStartupBehavior.value = startup;
-        if (setSidebarOpenEl) setSidebarOpenEl.checked = typeof prefs.sidebarOpen === 'boolean' ? prefs.sidebarOpen : state.sidebarOpen;
-        if (setDefaultExt) setDefaultExt.value = prefs.defaultFileExtension || state.defaultFileExtension || '.md';
-        const autoSaveOn = typeof prefs.autoSave === 'boolean' ? prefs.autoSave : state.autoSave;
-        if (setAutoSave) setAutoSave.checked = autoSaveOn;
-        if (setAutoSaveDelayRow) setAutoSaveDelayRow.classList.toggle('hidden', !autoSaveOn);
-        if (setAutoSaveDelay) setAutoSaveDelay.value = String(prefs.autoSaveDelay || state.autoSaveDelay || 2);
-        if (setLineEnding) setLineEnding.value = prefs.lineEnding || state.lineEnding || 'preserve';
-        if (setExternalChange) setExternalChange.value = prefs.externalChangeBehavior || state.externalChangeBehavior || 'auto';
-
-        // Appearance & Typography
-        if (setFollowSystem) {
-            const follow = Boolean(prefs.followSystemAppearance);
-            setFollowSystem.checked = follow;
-            if (setAutoThemePair) setAutoThemePair.classList.toggle('hidden', !follow);
-        }
-        if (setLightTheme) setLightTheme.value = prefs.preferredLightTheme || state.preferredLightTheme || 'github';
-        if (setDarkTheme) setDarkTheme.value = prefs.preferredDarkTheme || state.preferredDarkTheme || 'carbon';
-        const px = Math.round((prefs.zoom || state.zoom || 1.0) * 16);
-        if (setFontSlider) setFontSlider.value = String(px);
-        if (setFontVal) setFontVal.textContent = `${px} px`;
-        const lh = Number(prefs.lineHeight || state.lineHeight || 1.68);
-        if (setLineHeightSlider) setLineHeightSlider.value = String(lh);
-        if (setLineHeightVal) setLineHeightVal.textContent = lh.toFixed(2);
-        if (setPageWidth) {
-            const w = String(prefs.pageWidth || state.pageWidth || '860');
-            const oldCustom = setPageWidth.querySelector('option[data-custom-width="1"]');
-            if (oldCustom) oldCustom.remove();
-            if (['720', '860', '1120', 'full'].includes(w)) {
-                setPageWidth.value = w;
-            } else {
-                const opt = document.createElement('option');
-                opt.value = w;
-                opt.dataset.customWidth = '1';
-                opt.textContent = `自定义 (${w}px)`;
-                setPageWidth.appendChild(opt);
-                setPageWidth.value = w;
-            }
-        }
-        setFontSelector(setBodyFontPreset, setBodyFontCustom, BODY_FONT_PRESETS, prefs.bodyFont !== undefined ? prefs.bodyFont : state.bodyFont);
-        setFontSelector(setCodeFontPreset, setCodeFontCustom, CODE_FONT_PRESETS, prefs.codeFont !== undefined ? prefs.codeFont : state.codeFont);
-        if (setShowCodeLineNum) setShowCodeLineNum.checked = prefs.showCodeLineNumbers !== undefined ? Boolean(prefs.showCodeLineNumbers) : state.showCodeLineNumbers;
-        if (setShowStatusStats) setShowStatusStats.checked = prefs.showStatusBarStats !== undefined ? Boolean(prefs.showStatusBarStats) : state.showStatusBarStats;
-        if (setCustomCSS) setCustomCSS.value = typeof prefs.customCSS === 'string' ? prefs.customCSS : (state.customCSS || '');
-
-        // Editor
-        if (setDefaultReadOnly) setDefaultReadOnly.checked = Boolean(prefs.defaultReadOnly);
-        if (setAutoPair) setAutoPair.checked = prefs.autoPairBrackets !== undefined ? Boolean(prefs.autoPairBrackets) : state.autoPairBrackets;
-        if (setTabSize) setTabSize.value = String(prefs.tabSize || state.tabSize || 4);
-        if (setBulletMarker) setBulletMarker.value = prefs.bulletMarker || state.bulletMarker || '-';
-        if (setSpellcheck) setSpellcheck.checked = prefs.spellcheck !== undefined ? Boolean(prefs.spellcheck) : state.spellcheck;
-        if (setCodeWrap) setCodeWrap.checked = prefs.codeBlockWrap !== undefined ? Boolean(prefs.codeBlockWrap) : state.codeBlockWrap;
-        if (setDefaultCodeLang) setDefaultCodeLang.value = typeof prefs.defaultCodeLang === 'string' ? prefs.defaultCodeLang : (state.defaultCodeLang || '');
-        if (setSoftBreak) setSoftBreak.checked = prefs.softBreakAsBr !== undefined ? Boolean(prefs.softBreakAsBr) : state.softBreakAsBr;
-        if (setEnableEmoji) setEnableEmoji.checked = prefs.enableEmoji !== undefined ? Boolean(prefs.enableEmoji) : state.enableEmoji;
-
-        // Image & Export
-        const imgAct = prefs.imageInsertAction || state.imageInsertAction || 'copy_assets';
-        if (setImageAction) setImageAction.value = imgAct;
-        if (setImageCustomRow) setImageCustomRow.classList.toggle('hidden', imgAct !== 'copy_custom');
-        if (setImageCustomFolder) setImageCustomFolder.value = prefs.imageCustomFolder || state.imageCustomFolder || 'assets';
-        if (setEncodeImagePath) setEncodeImagePath.checked = prefs.encodeImagePath !== undefined ? Boolean(prefs.encodeImagePath) : state.encodeImagePath;
-        if (setPdfForceLight) setPdfForceLight.checked = prefs.pdfForceLightTheme !== undefined ? Boolean(prefs.pdfForceLightTheme) : state.pdfForceLightTheme;
-        if (setPdfPageSize) setPdfPageSize.value = prefs.pdfPageSize || state.pdfPageSize || 'A4';
-        if (setPdfMargin) setPdfMargin.value = prefs.pdfMargin || state.pdfMargin || 'normal';
-        if (setHtmlEmbedImages) setHtmlEmbedImages.checked = prefs.htmlEmbedImages !== undefined ? Boolean(prefs.htmlEmbedImages) : state.htmlEmbedImages;
-
-        const tr = prefs.translation || state.translationConfig;
-        if (tr) {
-            state.translationConfig = Object.assign({}, state.translationConfig, tr);
-            settingsClearKeyFlag = false;
-            if (setTransApiKey) {
-                setTransApiKey.value = '';
-                setTransApiKey.type = 'password';
-                setTransApiKey.placeholder = tr.hasApiKey
-                    ? `已配置 (${tr.maskedApiKey}) — 如需更换请输入新 Key`
-                    : '输入 DeepSeek API Key (sk-...)';
-            }
-            if (btnToggleKeyVis) btnToggleKeyVis.textContent = '显示';
-            if (setApiKeyStatus) {
-                setApiKeyStatus.textContent = tr.hasApiKey ? `已配置 (${tr.maskedApiKey})` : '未配置';
-                setApiKeyStatus.classList.toggle('is-configured', Boolean(tr.hasApiKey));
-            }
-            if (btnClearKey) btnClearKey.classList.toggle('hidden', !tr.hasApiKey);
-            if (setTransBaseURL) setTransBaseURL.value = tr.baseURL || 'https://api.deepseek.com';
-            rebuildModelOptions(setTransModelSelect, setTransModelCustom, tr.cachedModels || [], tr.model || '');
-            if (setTransLang) setTransLang.value = tr.targetLang || 'auto';
-            if (setTransStyle) setTransStyle.value = tr.style || 'technical';
-            if (setTransPrompt) setTransPrompt.value = tr.customPrompt || '';
-            if (setTransTables) setTransTables.checked = tr.translateTables !== false;
-            if (setCacheStats) {
-                setCacheStats.textContent = `已缓存 ${tr.cacheCount || 0} 条 · 本次已译 ${tr.sessionUnits || 0} 段 (约 ${(tr.sessionTokens || 0).toLocaleString()} tokens)`;
-            }
-        }
-
-        const ak = prefs.ask || state.askConfig;
-        if (ak) {
-            state.askConfig = Object.assign({}, state.askConfig, ak);
-            settingsClearAskKeyFlag = false;
-            const reuse = ak.reuseTranslationKey !== false;
-            if (setAskReuseKey) setAskReuseKey.checked = reuse;
-            if (setAskKeyBlock) setAskKeyBlock.classList.toggle('hidden', reuse);
-            if (setAskApiKey) {
-                setAskApiKey.value = '';
-                setAskApiKey.type = 'password';
-                setAskApiKey.placeholder = ak.hasOwnApiKey
-                    ? `已配置 (${ak.maskedOwnApiKey}) — 如需更换请输入新 Key`
-                    : '输入 DeepSeek API Key (sk-...)';
-            }
-            if (btnToggleAskKeyVis) btnToggleAskKeyVis.textContent = '显示';
-            if (setAskApiKeyStatus) {
-                setAskApiKeyStatus.textContent = ak.hasOwnApiKey ? `已配置 (${ak.maskedOwnApiKey})` : '未配置';
-                setAskApiKeyStatus.classList.toggle('is-configured', Boolean(ak.hasOwnApiKey));
-            }
-            if (btnClearAskKey) btnClearAskKey.classList.toggle('hidden', !ak.hasOwnApiKey);
-            if (setAskBaseURL) setAskBaseURL.value = ak.baseURL || 'https://api.deepseek.com';
-            rebuildModelOptions(setAskModelSelect, setAskModelCustom, ak.cachedModels || [], ak.model || '');
-            if (setAskPrompt) setAskPrompt.value = ak.systemPrompt || '';
-            if (setAskContext) setAskContext.checked = ak.includeContext !== false;
-        }
-    }
-
-    function captureAppearancePreviewSnapshot() {
-        return {
-            theme: state.theme,
-            followSystemAppearance: state.followSystemAppearance,
-            zoom: state.zoom,
-            pageWidth: state.pageWidth,
-            lineHeight: state.lineHeight,
-            bodyFont: state.bodyFont,
-            codeFont: state.codeFont,
-            showCodeLineNumbers: state.showCodeLineNumbers,
-            showStatusBarStats: state.showStatusBarStats,
-            customCSS: state.customCSS,
-            codeBlockWrap: state.codeBlockWrap
-        };
-    }
-
     function openSettings(tabName = 'general') {
         closePopovers();
         if (selectionToolbar) selectionToolbar.hide();
-        switchSettingsTab(tabName);
-        if (setTestStatus) {
-            setTestStatus.textContent = '';
-            setTestStatus.className = 'settings-test-status';
-        }
-        if (setAskTestStatus) {
-            setAskTestStatus.textContent = '';
-            setAskTestStatus.className = 'settings-test-status';
-        }
-        settingsPreviewBackup = captureAppearancePreviewSnapshot();
-        populateSettingsForm(Object.assign({}, state, {
-            translation: state.translationConfig,
-            ask: state.askConfig
-        }));
-        settingsOverlay.classList.remove('hidden');
-        sendToNative('getSettings');
+        sendToNative('openSettingsWindow', { tab: tabName || 'general' });
     }
-
-    function closeSettings(saved = false) {
-        settingsOverlay.classList.add('hidden');
-        if (!saved && settingsPreviewBackup) {
-            state.followSystemAppearance = Boolean(settingsPreviewBackup.followSystemAppearance);
-            applyTheme(settingsPreviewBackup.theme, false, true);
-            applyZoom(settingsPreviewBackup.zoom, false);
-            applyPageWidth(settingsPreviewBackup.pageWidth, false);
-            applyTypographyAndCSS(Object.assign({}, state, settingsPreviewBackup));
-        }
-        settingsPreviewBackup = null;
-    }
-
-    function previewAppearanceFromForm() {
-        applyTypographyAndCSS(Object.assign({}, state, {
-            lineHeight: setLineHeightSlider ? Number(setLineHeightSlider.value) : state.lineHeight,
-            bodyFont: readFontSelector(setBodyFontPreset, setBodyFontCustom),
-            codeFont: readFontSelector(setCodeFontPreset, setCodeFontCustom),
-            showCodeLineNumbers: setShowCodeLineNum ? setShowCodeLineNum.checked : state.showCodeLineNumbers,
-            showStatusBarStats: setShowStatusStats ? setShowStatusStats.checked : state.showStatusBarStats,
-            customCSS: setCustomCSS ? setCustomCSS.value : state.customCSS,
-            codeBlockWrap: setCodeWrap ? setCodeWrap.checked : state.codeBlockWrap
-        }));
-    }
-
-    settingsNavBtns.forEach(btn => {
-        btn.addEventListener('click', () => switchSettingsTab(btn.dataset.settingsTab));
-    });
-    document.querySelectorAll('.settings-theme-card').forEach(card => {
-        card.addEventListener('click', () => {
-            settingsSelectedTheme = card.dataset.settingsTheme;
-            document.querySelectorAll('.settings-theme-card').forEach(c => {
-                c.classList.toggle('is-active', c.dataset.settingsTheme === settingsSelectedTheme);
-            });
-            if (setFollowSystem) setFollowSystem.checked = false;
-            if (setAutoThemePair) setAutoThemePair.classList.add('hidden');
-            state.followSystemAppearance = false;
-            applyTheme(settingsSelectedTheme, false, false);
-        });
-    });
-    if (setFollowSystem) {
-        setFollowSystem.addEventListener('change', () => {
-            if (setAutoThemePair) setAutoThemePair.classList.toggle('hidden', !setFollowSystem.checked);
-        });
-    }
-    if (setFontSlider) {
-        setFontSlider.addEventListener('input', () => {
-            const px = Number(setFontSlider.value);
-            if (setFontVal) setFontVal.textContent = `${px} px`;
-            applyFontPx(px, false);
-        });
-    }
-    if (setPageWidth) {
-        setPageWidth.addEventListener('change', () => applyPageWidth(setPageWidth.value, false));
-    }
-    if (setLineHeightSlider) {
-        setLineHeightSlider.addEventListener('input', () => {
-            const val = Number(setLineHeightSlider.value) || 1.68;
-            if (setLineHeightVal) setLineHeightVal.textContent = val.toFixed(2);
-            previewAppearanceFromForm();
-        });
-    }
-    if (setBodyFontPreset && setBodyFontCustom) {
-        setBodyFontPreset.addEventListener('change', () => {
-            setBodyFontCustom.classList.toggle('hidden', setBodyFontPreset.value !== '__custom__');
-            if (setBodyFontPreset.value === '__custom__') setBodyFontCustom.focus();
-            previewAppearanceFromForm();
-        });
-        setBodyFontCustom.addEventListener('input', previewAppearanceFromForm);
-    }
-    if (setCodeFontPreset && setCodeFontCustom) {
-        setCodeFontPreset.addEventListener('change', () => {
-            setCodeFontCustom.classList.toggle('hidden', setCodeFontPreset.value !== '__custom__');
-            if (setCodeFontPreset.value === '__custom__') setCodeFontCustom.focus();
-            previewAppearanceFromForm();
-        });
-        setCodeFontCustom.addEventListener('input', previewAppearanceFromForm);
-    }
-    if (setShowCodeLineNum) setShowCodeLineNum.addEventListener('change', previewAppearanceFromForm);
-    if (setShowStatusStats) setShowStatusStats.addEventListener('change', previewAppearanceFromForm);
-    if (setCodeWrap) setCodeWrap.addEventListener('change', previewAppearanceFromForm);
-    if (setCustomCSS) setCustomCSS.addEventListener('input', previewAppearanceFromForm);
-    if (btnClearCustomCSS && setCustomCSS) {
-        btnClearCustomCSS.addEventListener('click', () => {
-            setCustomCSS.value = '';
-            previewAppearanceFromForm();
-        });
-    }
-    if (setAutoSave && setAutoSaveDelayRow) {
-        setAutoSave.addEventListener('change', () => {
-            setAutoSaveDelayRow.classList.toggle('hidden', !setAutoSave.checked);
-        });
-    }
-    if (setImageAction && setImageCustomRow) {
-        setImageAction.addEventListener('change', () => {
-            setImageCustomRow.classList.toggle('hidden', setImageAction.value !== 'copy_custom');
-        });
-    }
-    if (btnExportConfig) btnExportConfig.addEventListener('click', () => sendToNative('exportSettingsConfig'));
-    if (btnImportConfig) btnImportConfig.addEventListener('click', () => sendToNative('importSettingsConfig'));
-    if (btnOpenDataDir) btnOpenDataDir.addEventListener('click', () => sendToNative('openDataDirectory'));
-    if (btnResetPrefs) btnResetPrefs.addEventListener('click', () => sendToNative('resetPreferences'));
-    if (btnCheckUpdates) {
-        btnCheckUpdates.addEventListener('click', () => {
-            if (setUpdateStatus) {
-                setUpdateStatus.textContent = '正在检查 GitHub Releases…';
-                setUpdateStatus.className = 'settings-test-status';
-            }
-            if (btnDownloadUpdate) btnDownloadUpdate.classList.add('hidden');
-            sendToNative('checkForUpdates');
-        });
-    }
-    if (btnDownloadUpdate) {
-        btnDownloadUpdate.addEventListener('click', () => {
-            if (lastUpdateUrl) {
-                sendToNative('openLink', { href: lastUpdateUrl, baseDir: '' });
-            }
-        });
-    }
-    if (btnToggleKeyVis && setTransApiKey) {
-        btnToggleKeyVis.addEventListener('click', () => {
-            const isPwd = setTransApiKey.type === 'password';
-            setTransApiKey.type = isPwd ? 'text' : 'password';
-            btnToggleKeyVis.textContent = isPwd ? '隐藏' : '显示';
-        });
-    }
-    if (btnClearKey) {
-        btnClearKey.addEventListener('click', () => {
-            settingsClearKeyFlag = true;
-            if (setTransApiKey) {
-                setTransApiKey.value = '';
-                setTransApiKey.placeholder = '已标记清除，点击保存生效';
-            }
-            if (setApiKeyStatus) {
-                setApiKeyStatus.textContent = '待清除';
-                setApiKeyStatus.classList.remove('is-configured');
-            }
-        });
-    }
-    if (setAskReuseKey && setAskKeyBlock) {
-        setAskReuseKey.addEventListener('change', () => {
-            setAskKeyBlock.classList.toggle('hidden', setAskReuseKey.checked);
-        });
-    }
-    if (btnToggleAskKeyVis && setAskApiKey) {
-        btnToggleAskKeyVis.addEventListener('click', () => {
-            const isPwd = setAskApiKey.type === 'password';
-            setAskApiKey.type = isPwd ? 'text' : 'password';
-            btnToggleAskKeyVis.textContent = isPwd ? '隐藏' : '显示';
-        });
-    }
-    if (btnClearAskKey) {
-        btnClearAskKey.addEventListener('click', () => {
-            settingsClearAskKeyFlag = true;
-            if (setAskApiKey) {
-                setAskApiKey.value = '';
-                setAskApiKey.placeholder = '已标记清除，点击保存生效';
-            }
-            if (setAskApiKeyStatus) {
-                setAskApiKeyStatus.textContent = '待清除';
-                setAskApiKeyStatus.classList.remove('is-configured');
-            }
-        });
-    }
-    const btnResetTransPrompt = document.getElementById('btn-reset-trans-prompt');
-    if (btnResetTransPrompt && setTransPrompt) {
-        btnResetTransPrompt.addEventListener('click', () => { setTransPrompt.value = ''; });
-    }
-    const btnResetAskPrompt = document.getElementById('btn-reset-ask-prompt');
-    if (btnResetAskPrompt && setAskPrompt) {
-        btnResetAskPrompt.addEventListener('click', () => {
-            setAskPrompt.value = '';
-            showToast('已恢复默认问答提示词（保存后生效）');
-        });
-    }
-    const btnFetchTransModels = document.getElementById('btn-fetch-trans-models');
-    if (btnFetchTransModels) {
-        btnFetchTransModels.addEventListener('click', () => {
-            setTestStatus.textContent = '正在从接口拉取可用模型…';
-            setTestStatus.className = 'settings-test-status';
-            sendToNative('fetchModels', {
-                target: 'translation',
-                apiKey: setTransApiKey ? setTransApiKey.value.trim() : '',
-                baseURL: setTransBaseURL ? setTransBaseURL.value.trim() : ''
-            });
-        });
-    }
-    const btnFetchAskModels = document.getElementById('btn-fetch-ask-models');
-    if (btnFetchAskModels) {
-        btnFetchAskModels.addEventListener('click', () => {
-            setAskTestStatus.textContent = '正在从接口拉取可用模型…';
-            setAskTestStatus.className = 'settings-test-status';
-            const reuse = setAskReuseKey ? setAskReuseKey.checked : true;
-            sendToNative('fetchModels', {
-                target: 'ask',
-                apiKey: reuse
-                    ? (setTransApiKey ? setTransApiKey.value.trim() : '')
-                    : (setAskApiKey ? setAskApiKey.value.trim() : ''),
-                reuseTranslationKey: reuse,
-                baseURL: setAskBaseURL ? setAskBaseURL.value.trim() : ''
-            });
-        });
-    }
-    const btnTestTrans = document.getElementById('btn-test-trans');
-    if (btnTestTrans) {
-        btnTestTrans.addEventListener('click', () => {
-            setTestStatus.textContent = '正在测试 DeepSeek 连接…';
-            setTestStatus.className = 'settings-test-status';
-            sendToNative('testTranslationConnection', {
-                apiKey: setTransApiKey ? setTransApiKey.value.trim() : '',
-                baseURL: setTransBaseURL ? setTransBaseURL.value.trim() : '',
-                model: readModelSelector(setTransModelSelect, setTransModelCustom)
-            });
-        });
-    }
-    const btnTestAsk = document.getElementById('btn-test-ask');
-    if (btnTestAsk) {
-        btnTestAsk.addEventListener('click', () => {
-            setAskTestStatus.textContent = '正在测试问答连接…';
-            setAskTestStatus.className = 'settings-test-status';
-            const reuse = setAskReuseKey ? setAskReuseKey.checked : true;
-            sendToNative('testAskConnection', {
-                apiKey: reuse
-                    ? (setTransApiKey ? setTransApiKey.value.trim() : '')
-                    : (setAskApiKey ? setAskApiKey.value.trim() : ''),
-                reuseTranslationKey: reuse,
-                baseURL: setAskBaseURL ? setAskBaseURL.value.trim() : '',
-                model: readModelSelector(setAskModelSelect, setAskModelCustom)
-            });
-        });
-    }
-    const btnClearCache = document.getElementById('btn-clear-cache');
-    if (btnClearCache) {
-        btnClearCache.addEventListener('click', () => sendToNative('clearTranslationCache'));
-    }
-    document.getElementById('btn-settings-close').addEventListener('click', () => closeSettings(false));
-    document.getElementById('btn-settings-cancel').addEventListener('click', () => closeSettings(false));
-    settingsOverlay.addEventListener('click', (e) => {
-        if (e.target === settingsOverlay) closeSettings(false);
-    });
-    document.getElementById('btn-settings-save').addEventListener('click', () => {
-        const prevLang = state.translationConfig.targetLang;
-        const prevStyle = state.translationConfig.style;
-        const prevPrompt = state.translationConfig.customPrompt || '';
-        const prevTables = state.translationConfig.translateTables;
-        const prevModel = state.translationConfig.model;
-
-        const nextLang = setTransLang ? setTransLang.value : 'auto';
-        const nextStyle = setTransStyle ? setTransStyle.value : 'technical';
-        const nextPrompt = setTransPrompt ? setTransPrompt.value.trim() : '';
-        const nextTables = setTransTables ? setTransTables.checked : true;
-        const nextTransModel = readModelSelector(setTransModelSelect, setTransModelCustom);
-        const nextAskModel = readModelSelector(setAskModelSelect, setAskModelCustom);
-        const nextStartup = setStartupBehavior ? setStartupBehavior.value : state.startupBehavior;
-
-        const savePayload = {
-            theme: settingsSelectedTheme,
-            followSystemAppearance: setFollowSystem ? setFollowSystem.checked : state.followSystemAppearance,
-            preferredLightTheme: setLightTheme ? setLightTheme.value : state.preferredLightTheme,
-            preferredDarkTheme: setDarkTheme ? setDarkTheme.value : state.preferredDarkTheme,
-            startupBehavior: nextStartup,
-            restoreSession: nextStartup === 'restore',
-            autoSave: setAutoSave ? setAutoSave.checked : state.autoSave,
-            autoSaveDelay: Number(setAutoSaveDelay ? setAutoSaveDelay.value : state.autoSaveDelay) || 2,
-            lineEnding: setLineEnding ? setLineEnding.value : state.lineEnding,
-            defaultFileExtension: setDefaultExt ? setDefaultExt.value : state.defaultFileExtension,
-            externalChangeBehavior: setExternalChange ? setExternalChange.value : state.externalChangeBehavior,
-            zoom: Number(setFontSlider ? setFontSlider.value : 16) / 16,
-            lineHeight: Number(setLineHeightSlider ? setLineHeightSlider.value : state.lineHeight) || 1.68,
-            pageWidth: setPageWidth ? setPageWidth.value : state.pageWidth,
-            bodyFont: readFontSelector(setBodyFontPreset, setBodyFontCustom),
-            codeFont: readFontSelector(setCodeFontPreset, setCodeFontCustom),
-            showCodeLineNumbers: setShowCodeLineNum ? setShowCodeLineNum.checked : state.showCodeLineNumbers,
-            showStatusBarStats: setShowStatusStats ? setShowStatusStats.checked : state.showStatusBarStats,
-            customCSS: setCustomCSS ? setCustomCSS.value : state.customCSS,
-            sidebarOpen: setSidebarOpenEl ? setSidebarOpenEl.checked : state.sidebarOpen,
-            defaultReadOnly: setDefaultReadOnly ? setDefaultReadOnly.checked : false,
-            autoPairBrackets: setAutoPair ? setAutoPair.checked : state.autoPairBrackets,
-            tabSize: Number(setTabSize ? setTabSize.value : state.tabSize) === 2 ? 2 : 4,
-            bulletMarker: setBulletMarker ? setBulletMarker.value : state.bulletMarker,
-            spellcheck: setSpellcheck ? setSpellcheck.checked : state.spellcheck,
-            codeBlockWrap: setCodeWrap ? setCodeWrap.checked : state.codeBlockWrap,
-            defaultCodeLang: setDefaultCodeLang ? setDefaultCodeLang.value.trim() : state.defaultCodeLang,
-            softBreakAsBr: setSoftBreak ? setSoftBreak.checked : state.softBreakAsBr,
-            enableEmoji: setEnableEmoji ? setEnableEmoji.checked : state.enableEmoji,
-            imageInsertAction: setImageAction ? setImageAction.value : state.imageInsertAction,
-            imageCustomFolder: setImageCustomFolder ? setImageCustomFolder.value.trim() : state.imageCustomFolder,
-            encodeImagePath: setEncodeImagePath ? setEncodeImagePath.checked : state.encodeImagePath,
-            pdfForceLightTheme: setPdfForceLight ? setPdfForceLight.checked : state.pdfForceLightTheme,
-            pdfPageSize: setPdfPageSize ? setPdfPageSize.value : state.pdfPageSize,
-            pdfMargin: setPdfMargin ? setPdfMargin.value : state.pdfMargin,
-            htmlEmbedImages: setHtmlEmbedImages ? setHtmlEmbedImages.checked : state.htmlEmbedImages,
-            translation: {
-                apiKey: setTransApiKey ? setTransApiKey.value.trim() : '',
-                clearApiKey: settingsClearKeyFlag,
-                baseURL: setTransBaseURL ? setTransBaseURL.value.trim() : 'https://api.deepseek.com',
-                model: nextTransModel,
-                targetLang: nextLang,
-                style: nextStyle,
-                customPrompt: nextPrompt,
-                translateTables: nextTables
-            },
-            ask: {
-                reuseTranslationKey: setAskReuseKey ? setAskReuseKey.checked : true,
-                apiKey: setAskApiKey ? setAskApiKey.value.trim() : '',
-                clearApiKey: settingsClearAskKeyFlag,
-                baseURL: setAskBaseURL ? setAskBaseURL.value.trim() : 'https://api.deepseek.com',
-                model: nextAskModel,
-                systemPrompt: setAskPrompt ? setAskPrompt.value.trim() : '',
-                includeContext: setAskContext ? setAskContext.checked : true
-            }
-        };
-
-        const prevSoftBreak = state.softBreakAsBr;
-        const prevEmoji = state.enableEmoji;
-        syncStateFromPrefs(savePayload);
-        applyTypographyAndCSS(state);
-        if (prevSoftBreak !== state.softBreakAsBr || prevEmoji !== state.enableEmoji) {
-            editor.loadMarkdown(editor.getMarkdown(), !state.dirty);
-        }
-
-        sendToNative('saveSettings', savePayload);
-        closeSettings(true);
-
-        if (bilingual) {
-            bilingual.setTranslateTables(nextTables);
-            if (bilingual.enabled && (prevLang !== nextLang || prevStyle !== nextStyle || prevPrompt !== nextPrompt || prevTables !== nextTables || prevModel !== nextTransModel)) {
-                bilingual.rebuildAll();
-            }
-        }
-    });
 
     if (el.btnOpenSettings) {
         el.btnOpenSettings.addEventListener('click', () => openSettings('general'));
@@ -2644,6 +2252,7 @@
             title: '视图与外观',
             items: [
                 { label: '切换左侧边栏', kbd: '⌘⇧L' },
+                { label: '左右分屏对比', kbd: '⌘\\' },
                 { label: '切换只读阅读模式', kbd: '⌘⇧R' },
                 { label: '切换源代码模式', kbd: '⌘/' },
                 { label: '切换专注模式', kbd: 'F8' },
@@ -2740,12 +2349,6 @@
     if (shortcutsFilterInput) {
         shortcutsFilterInput.addEventListener('input', () => renderShortcutsList(shortcutsFilterInput.value));
     }
-    if (btnOpenShortcuts) {
-        btnOpenShortcuts.addEventListener('click', () => {
-            closeSettings(false);
-            openShortcutsModal();
-        });
-    }
 
     document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape' && shortcutsOverlay && !shortcutsOverlay.classList.contains('hidden')) {
@@ -2761,11 +2364,6 @@
         if (e.key === 'Escape' && promptOverlay && !promptOverlay.classList.contains('hidden')) {
             e.preventDefault();
             closePromptDialog(false);
-            return;
-        }
-        if (e.key === 'Escape' && !settingsOverlay.classList.contains('hidden')) {
-            e.preventDefault();
-            closeSettings(false);
             return;
         }
 
@@ -2806,6 +2404,7 @@
         const k = e.key.toLowerCase();
 
         if (k === ',' && !e.altKey && !e.shiftKey) { e.preventDefault(); openSettings('general'); }
+        else if (k === '\\' && !e.altKey && !e.shiftKey) { e.preventDefault(); toggleSplitView(); }
         else if (k === '/' && !e.altKey) { e.preventDefault(); toggleSourceMode(); }
         else if (k === 't' && !e.shiftKey && !e.altKey) { e.preventDefault(); sendToNative('newTab'); }
         else if (k === '[' && e.shiftKey && !e.altKey) { e.preventDefault(); sendToNative('prevTab'); }
@@ -2916,6 +2515,12 @@
             updateStats(payload.content || '');
             el.editorScroller.scrollTop = typeof payload.scrollTop === 'number' ? payload.scrollTop : 0;
             renderFileTree();
+            if (splitState.open && splitState.synced && splitEditor) {
+                isSyncingFromPrimary = true;
+                splitEditor.loadMarkdown(payload.content || '', true);
+                isSyncingFromPrimary = false;
+                updateSplitHeader();
+            }
             if (bilingual) bilingual.onDocumentLoaded();
             if (payload.anchor) {
                 requestAnimationFrame(() => {
@@ -2984,72 +2589,63 @@
         receiveSettings(prefs) {
             if (!prefs) return;
             syncStateFromPrefs(prefs);
-            if (!settingsOverlay.classList.contains('hidden')) {
-                populateSettingsForm(prefs);
+        },
+
+        previewPreferences(prefs) {
+            if (!prefs) return;
+            if (prefs.theme) applyTheme(prefs.theme, false, true);
+            if (typeof prefs.zoom === 'number') applyZoom(prefs.zoom, false);
+            if (prefs.pageWidth) applyPageWidth(prefs.pageWidth, false);
+            applyTypographyAndCSS(Object.assign({}, state, prefs));
+        },
+
+        setPlatformCapabilities(caps) {
+            if (!caps) return;
+            if (typeof caps.vibrancy === 'boolean') {
+                document.documentElement.classList.toggle('has-vibrancy', caps.vibrancy);
             }
         },
 
-        receiveUpdateCheckResult(res) {
-            if (!setUpdateStatus || !res) return;
-            if (!res.ok) {
-                lastUpdateUrl = '';
-                setUpdateStatus.textContent = res.message || '检查更新失败';
-                setUpdateStatus.className = 'settings-test-status is-err';
-                if (btnDownloadUpdate) btnDownloadUpdate.classList.add('hidden');
-                return;
-            }
-            lastUpdateUrl = res.url || '';
-            if (res.hasUpdate) {
-                setUpdateStatus.textContent = `发现新版本 ${res.latestVersion}（当前 v${res.currentVersion}）`;
-                setUpdateStatus.className = 'settings-test-status is-ok';
-                if (btnDownloadUpdate) btnDownloadUpdate.classList.toggle('hidden', !lastUpdateUrl);
-            } else {
-                setUpdateStatus.textContent = `已是最新版本（v${res.currentVersion}）`;
-                setUpdateStatus.className = 'settings-test-status is-ok';
-                if (btnDownloadUpdate) btnDownloadUpdate.classList.add('hidden');
+        onContextMenuSelect(payload) {
+            if (!payload || !payload.itemId) return;
+            const cb = pendingMenuCallbacks.get(payload.itemId);
+            pendingMenuCallbacks.clear();
+            if (typeof cb === 'function') {
+                cb();
             }
         },
 
-        receiveTranslationTestResult(res) {
-            if (!setTestStatus || !res) return;
-            setTestStatus.textContent = res.message || (res.ok ? '连接成功' : '连接失败');
-            setTestStatus.className = 'settings-test-status ' + (res.ok ? 'is-ok' : 'is-err');
+        openSecondaryDocument(payload) {
+            if (!payload) return;
+            openSplitView({
+                synced: false,
+                path: payload.path || null,
+                baseDir: payload.baseDir || null,
+                title: payload.title || pathBasename(payload.path) || '分屏文档',
+                content: payload.content || '',
+                mode: payload.mode || 'readonly'
+            });
         },
 
-        receiveAskTestResult(res) {
-            if (!setAskTestStatus || !res) return;
-            setAskTestStatus.textContent = res.message || (res.ok ? '连接成功' : '连接失败');
-            setAskTestStatus.className = 'settings-test-status ' + (res.ok ? 'is-ok' : 'is-err');
-        },
-
-        receiveModelsList(res) {
-            if (!res) return;
-            const isAsk = res.target === 'ask';
-            const statusEl = isAsk ? setAskTestStatus : setTestStatus;
-            const selectEl = isAsk ? setAskModelSelect : setTransModelSelect;
-            const customEl = isAsk ? setAskModelCustom : setTransModelCustom;
-            if (res.ok && Array.isArray(res.models)) {
-                const currentVal = readModelSelector(selectEl, customEl);
-                const nextSelected = res.models.includes(currentVal) ? currentVal : (res.models[0] || currentVal);
-                rebuildModelOptions(selectEl, customEl, res.models, nextSelected);
-                if (isAsk) {
-                    state.askConfig.cachedModels = res.models;
-                } else {
-                    state.translationConfig.cachedModels = res.models;
-                    if (state.askConfig.reuseTranslationKey) {
-                        state.askConfig.cachedModels = res.models;
-                        const curAsk = readModelSelector(setAskModelSelect, setAskModelCustom);
-                        rebuildModelOptions(setAskModelSelect, setAskModelCustom, res.models, res.models.includes(curAsk) ? curAsk : (res.models[0] || curAsk));
-                    }
-                }
-                if (statusEl) {
-                    statusEl.textContent = `已拉取并永久保存 ${res.models.length} 个模型`;
-                    statusEl.className = 'settings-test-status is-ok';
-                }
-            } else if (statusEl) {
-                statusEl.textContent = res.message || '拉取模型列表失败';
-                statusEl.className = 'settings-test-status is-err';
+        markSplitSaved(payload) {
+            if (!splitState.open || splitState.synced) return;
+            if (payload && payload.path && splitState.path && payload.path !== splitState.path) return;
+            splitState.dirty = false;
+            updateSplitHeader();
+            if (!payload || !payload.silent) {
+                showToast(`已保存分屏文档：${splitState.title}`);
             }
+        },
+
+        getSaveTarget() {
+            if (splitState.open && !splitState.synced && focusedPane === 'secondary' && splitState.path && splitEditor) {
+                return {
+                    target: 'split',
+                    path: splitState.path,
+                    content: splitEditor.getMarkdown()
+                };
+            }
+            return { target: 'primary' };
         },
 
         onAskDelta(payload) {
@@ -3161,10 +2757,6 @@
             if (state.initialPrefsApplied && (prevSoftBreak !== state.softBreakAsBr || prevEmoji !== state.enableEmoji)) {
                 editor.loadMarkdown(editor.getMarkdown(), !state.dirty);
             }
-            if (!settingsOverlay.classList.contains('hidden')) {
-                settingsPreviewBackup = captureAppearancePreviewSnapshot();
-                populateSettingsForm(prefs);
-            }
             state.initialPrefsApplied = true;
         },
 
@@ -3179,6 +2771,7 @@
                 case 'showSearch': setSidebarOpen(true); setSidebarTab('search'); break;
                 case 'openWorkspaceSearch': openWorkspaceSearch(); break;
                 case 'toggleSourceMode': toggleSourceMode(); break;
+                case 'toggleSplitView': toggleSplitView(); break;
                 case 'toggleReadOnly': toggleReadOnly(); break;
                 case 'toggleFocusMode': toggleFocusMode(); break;
                 case 'toggleTypewriterMode': toggleTypewriterMode(); break;

@@ -59,6 +59,10 @@ body:not(.sidebar-open) #sidebar {
     pointer-events: none;
 }
 
+body.is-resizing-sidebar #sidebar {
+    transition: none !important;
+}
+
 .sidebar-drag-bar {
     height: 36px;
     flex-shrink: 0;
@@ -3855,4 +3859,328 @@ body.code-soft-wrap .md-fences pre code {
     background: var(--code-bg);
     color: var(--text-color);
     white-space: nowrap;
+}
+
+/* ==================== Native Vibrancy / Mica Material ==================== */
+html.has-vibrancy,
+html.has-vibrancy body,
+html.has-vibrancy #app {
+    background: transparent !important;
+}
+
+html.has-vibrancy #sidebar {
+    background: var(--sidebar-vibrancy-bg, var(--sidebar-bg));
+}
+
+html.has-vibrancy #main {
+    background: var(--bg-color);
+}
+
+html.platform-win.has-vibrancy #titlebar.browser-tabbar {
+    background: var(--sidebar-vibrancy-bg, var(--titlebar-bg));
+}
+
+/* ==================== Split View (Side-by-Side Panes) ==================== */
+.editor-split-container {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    position: relative;
+    overflow: hidden;
+    background: var(--bg-color);
+}
+
+.editor-pane {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    overflow: hidden;
+}
+
+.editor-split-container.is-split #primary-pane {
+    flex: 0 0 var(--split-primary-width, 50%);
+}
+
+.editor-split-container.is-split #secondary-pane {
+    flex: 1 1 auto;
+}
+
+.editor-split-container.is-split .editor-pane.is-focused::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 2px;
+    background: var(--accent-color);
+    opacity: 0.55;
+    pointer-events: none;
+    z-index: 6;
+}
+
+.split-resizer {
+    width: 5px;
+    margin: 0 -2px;
+    flex-shrink: 0;
+    cursor: col-resize;
+    position: relative;
+    z-index: 12;
+}
+
+.split-resizer::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 2px;
+    width: 1px;
+    background: var(--border-color);
+    transition: background 0.14s, width 0.14s, left 0.14s;
+}
+
+.split-resizer:hover::before,
+.split-resizer.is-dragging::before {
+    background: var(--accent-color);
+    width: 2px;
+    left: 1.5px;
+}
+
+.split-pane-header {
+    height: 30px;
+    padding: 0 10px 0 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: var(--sidebar-bg);
+    border-bottom: 1px solid var(--border-color);
+    flex-shrink: 0;
+    user-select: none;
+}
+
+.split-pane-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+}
+
+.split-pane-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent-color);
+    flex-shrink: 0;
+}
+
+.split-pane-title {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-color);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.split-pane-badge {
+    font-size: 10.5px;
+    color: var(--muted-color);
+    background: var(--code-inline-bg);
+    padding: 1px 6px;
+    border-radius: 4px;
+    flex-shrink: 0;
+}
+
+.split-pane-actions {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+}
+
+.split-pane-btn {
+    appearance: none;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted-color);
+    font-family: var(--font-ui);
+    font-size: 11px;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 4px;
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.split-pane-btn:hover {
+    background: var(--sidebar-hover);
+    color: var(--text-color);
+}
+
+.split-pane-btn.is-active {
+    background: var(--accent-soft);
+    color: var(--accent-color);
+    font-weight: 500;
+}
+
+.split-pane-close {
+    width: 22px;
+    padding: 0;
+    font-size: 14px;
+    line-height: 1;
+}
+
+#secondary-pane .typora-write {
+    padding-top: 28px;
+}
+
+/* ==================== Standalone Native Settings Window ==================== */
+html.settings-window,
+html.settings-window body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    margin: 0;
+    padding: 0;
+}
+
+.settings-win-shell {
+    display: flex;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+}
+
+.settings-win-sidebar {
+    width: 168px;
+    flex-shrink: 0;
+    background: var(--sidebar-bg);
+    border-right: 1px solid var(--border-color);
+    display: flex;
+    flex-direction: column;
+    padding: 0 10px 14px;
+    user-select: none;
+}
+
+html.has-vibrancy.settings-window .settings-win-sidebar {
+    background: var(--sidebar-vibrancy-bg, var(--sidebar-bg));
+}
+
+.settings-win-drag {
+    height: 44px;
+    flex-shrink: 0;
+    display: flex;
+    align-items: flex-end;
+    padding: 0 4px 6px;
+}
+
+html.platform-mac.settings-window .settings-win-drag {
+    padding-top: 24px;
+    height: 54px;
+}
+
+html.platform-win.settings-window .settings-win-drag {
+    -webkit-app-region: drag;
+    height: 40px;
+}
+
+.settings-win-appname {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted-color);
+    letter-spacing: 0.02em;
+}
+
+.settings-win-nav {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin-top: 4px;
+}
+
+.settings-win-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-color);
+    color: var(--text-color);
+}
+
+.settings-win-header {
+    height: 46px;
+    padding: 0 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid var(--border-color);
+    flex-shrink: 0;
+}
+
+html.platform-win.settings-window .settings-win-header {
+    -webkit-app-region: drag;
+    padding-right: 148px;
+}
+
+.settings-win-header-title {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--heading-color);
+}
+
+.settings-win-toast {
+    font-size: 12px;
+    color: var(--accent-color);
+    opacity: 0;
+    transition: opacity 0.16s ease;
+}
+
+.settings-win-toast.is-visible {
+    opacity: 1;
+}
+
+.settings-win-content {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 18px 24px 28px;
+    user-select: text;
+}
+
+.settings-win-footer {
+    height: 52px;
+    padding: 0 20px;
+    border-top: 1px solid var(--border-color);
+    background: var(--footer-bg);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-shrink: 0;
+}
+
+.settings-win-footer-hint {
+    font-size: 11.5px;
+    color: var(--muted-color);
+}
+
+.settings-win-footer-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.settings-cli-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 7px 0;
 }

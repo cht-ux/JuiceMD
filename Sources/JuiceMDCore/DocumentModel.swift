@@ -3,6 +3,7 @@ import Foundation
 public final class DocumentModel {
     public private(set) var fileURL: URL?
     public var content: String
+    public var customTitle: String?
     public var isDirty: Bool = false
     public private(set) var detectedLineEnding: String = "\n"
 
@@ -13,7 +14,7 @@ public final class DocumentModel {
     public var selfSaveIgnoreInterval: TimeInterval = 0.8
 
     public var title: String {
-        fileURL?.lastPathComponent ?? "未命名.md"
+        fileURL?.lastPathComponent ?? customTitle ?? "未命名.md"
     }
 
     public var baseDirectoryPath: String {

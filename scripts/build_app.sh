@@ -68,6 +68,62 @@ cp -R "$ROOT_DIR/Sources/JuiceMD/Resources" "$RESOURCES_DIR/WebResources"
 if [[ -d "$ROOT_DIR/Samples" ]]; then
     cp -R "$ROOT_DIR/Samples" "$RESOURCES_DIR/Samples"
 fi
+if [[ -f "$ROOT_DIR/scripts/juice" ]]; then
+    cp "$ROOT_DIR/scripts/juice" "$RESOURCES_DIR/juice"
+    chmod +x "$RESOURCES_DIR/juice"
+fi
+
+# Build & embed macOS Quick Look Preview Extension (.appex)
+QL_SRC="$ROOT_DIR/Sources/JuiceMDQuickLook"
+if [[ -d "$QL_SRC" ]]; then
+    echo "==> Building JuiceMDQuickLook.appex (${ARCH_MODE})..."
+    QL_APPEX="$CONTENTS_DIR/PlugIns/JuiceMDQuickLook.appex"
+    QL_MACOS="$QL_APPEX/Contents/MacOS"
+    QL_RES="$QL_APPEX/Contents/Resources"
+    QL_JS_DIR="$QL_RES/js"
+    mkdir -p "$QL_MACOS" "$QL_JS_DIR"
+    SDK_PATH="$(xcrun --show-sdk-path)"
+    QL_TMP="$CACHE_BASE/ql-build"
+    rm -rf "$QL_TMP"
+    mkdir -p "$QL_TMP"
+
+    build_ql_arch() {
+        local target_arch="$1"
+        local out_bin="$2"
+        swiftc \
+            -O \
+            -module-cache-path "$CACHE_BASE/modcache" \
+            -sdk "$SDK_PATH" \
+            -target "${target_arch}-apple-macos14.0" \
+            -parse-as-library \
+            -application-extension \
+            -module-name JuiceMDQuickLook \
+            -Xlinker -e -Xlinker _NSExtensionMain \
+            -framework Foundation \
+            -framework AppKit \
+            -framework QuickLookUI \
+            -framework JavaScriptCore \
+            -framework UniformTypeIdentifiers \
+            "$QL_SRC/PreviewProvider.swift" \
+            -o "$out_bin"
+    }
+
+    if [[ "$ARCH_MODE" == "universal" ]]; then
+        build_ql_arch arm64 "$QL_TMP/JuiceMDQuickLook-arm64"
+        build_ql_arch x86_64 "$QL_TMP/JuiceMDQuickLook-x86_64"
+        lipo -create "$QL_TMP/JuiceMDQuickLook-arm64" "$QL_TMP/JuiceMDQuickLook-x86_64" -output "$QL_MACOS/JuiceMDQuickLook"
+    else
+        build_ql_arch "$ARCH_MODE" "$QL_MACOS/JuiceMDQuickLook"
+    fi
+    chmod +x "$QL_MACOS/JuiceMDQuickLook"
+    rm -rf "$QL_TMP"
+
+    cp "$QL_SRC/Info.plist" "$QL_APPEX/Contents/Info.plist"
+    sed -i '' "s/__VERSION__/${VERSION}/g" "$QL_APPEX/Contents/Info.plist"
+    for js_file in syntax-highlight.js math-renderer.js mermaid-renderer.js markdown-parser.js; do
+        cp "$ROOT_DIR/Sources/JuiceMD/Resources/js/$js_file" "$QL_JS_DIR/$js_file"
+    done
+fi
 
 cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -109,6 +165,48 @@ cat > "$CONTENTS_DIR/Info.plist" << 'EOF'
     <string>NSApplication</string>
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.juicemd.app.url</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>juicemd</string>
+            </array>
+        </dict>
+    </array>
+    <key>UTImportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.plain-text</string>
+            </array>
+            <key>UTTypeDescription</key>
+            <string>Markdown Document</string>
+            <key>UTTypeIdentifier</key>
+            <string>net.daringfireball.markdown</string>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>md</string>
+                    <string>markdown</string>
+                    <string>mdown</string>
+                    <string>mkd</string>
+                    <string>mkdn</string>
+                    <string>mdwn</string>
+                    <string>mdx</string>
+                </array>
+                <key>public.mime-type</key>
+                <array>
+                    <string>text/markdown</string>
+                    <string>text/x-markdown</string>
+                </array>
+            </dict>
+        </dict>
+    </array>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
@@ -157,8 +255,11 @@ EOF
 
 sed -i '' "s/__VERSION__/${VERSION}/g" "$CONTENTS_DIR/Info.plist"
 
-echo "==> Ad-hoc code signing ${APP_NAME}.app..."
-codesign --force --deep --sign - "$APP_DIR"
+echo "==> Ad-hoc code signing ${APP_NAME}.app (inside-out)..."
+if [[ -d "$CONTENTS_DIR/PlugIns/JuiceMDQuickLook.appex" ]]; then
+    codesign --force --sign - --entitlements "$ROOT_DIR/Sources/JuiceMDQuickLook/JuiceMDQuickLook.entitlements" "$CONTENTS_DIR/PlugIns/JuiceMDQuickLook.appex"
+fi
+codesign --force --sign - "$APP_DIR"
 
 echo "==> Done! Bundle ready at: $APP_DIR"
 file "$MACOS_DIR/${APP_NAME}"

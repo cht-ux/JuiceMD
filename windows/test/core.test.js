@@ -15,7 +15,10 @@ const {
     MediaExportUtils,
     TranslationCache,
     TranslationPromptBuilder,
-    AskPromptBuilder
+    AskPromptBuilder,
+    isWindows11MicaSupported,
+    parseJuiceURL,
+    parseFilePathWithLine
 } = require('../src/core');
 const { Preferences } = require('../src/preferences');
 const { SecretStore } = require('../src/secret-store');
@@ -640,4 +643,50 @@ test('v2.1.0 bugfix regressions: auto-pair, XSS allowlist, rename remap, watcher
     } finally {
         fs.rmSync(tempDir, { recursive: true, force: true });
     }
+});
+
+test('Phase 1 helpers: Win11 Mica detection, juicemd:// URL parsing, file:line, and split view menu', () => {
+    assert.equal(isWindows11MicaSupported('win32', '10.0.22621'), true);
+    assert.equal(isWindows11MicaSupported('win32', '10.0.26100'), true);
+    assert.equal(isWindows11MicaSupported('win32', '10.0.22000'), false);
+    assert.equal(isWindows11MicaSupported('win32', '10.0.19045'), false);
+    assert.equal(isWindows11MicaSupported('darwin', '24.1.0'), false);
+
+    assert.deepEqual(
+        parseJuiceURL('juicemd://open?path=%2Fdocs%2FREADME.md&line=42&newWindow=1'),
+        { kind: 'path', path: '/docs/README.md', line: 42, newWindow: true }
+    );
+    assert.deepEqual(
+        parseJuiceURL('juicemd://open?stdin=%2Ftmp%2Fjuicemd-stdin-1.md&title=Git%20Diff'),
+        { kind: 'stdin', tempPath: '/tmp/juicemd-stdin-1.md', title: 'Git Diff', newWindow: false }
+    );
+    assert.equal(parseJuiceURL('https://example.com'), null);
+
+    assert.deepEqual(
+        parseFilePathWithLine('C:\\docs\\guide.md:42', () => false),
+        { path: 'C:\\docs\\guide.md', line: 42 }
+    );
+    assert.deepEqual(
+        parseFilePathWithLine('C:\\docs\\guide.md', () => false),
+        { path: 'C:\\docs\\guide.md', line: null }
+    );
+    assert.deepEqual(
+        parseFilePathWithLine('/existing/file:9', () => true),
+        { path: '/existing/file:9', line: null }
+    );
+
+    const doc = new DocumentModel(null, '# piped');
+    doc.customTitle = '终端输入.md';
+    assert.equal(doc.title, '终端输入.md');
+
+    const menu = buildMenuTemplate({
+        newTab() {}, newWindow() {}, openFile() {}, openFolder() {}, quickOpen() {},
+        save() {}, saveAs() {}, exportPDF() {}, exportHTML() {}, print() {},
+        closeTab() {}, closeWindow() {}, openSettings() {}, quit() {},
+        exec() {}, selectPageWidth() {}, selectTheme() {}, toggleFollowSystemAppearance() {},
+        toggleFullscreen() {}, toggleDevTools() {}, prevTab() {}, nextTab() {},
+        toggleMaximize() {}, openSampleGuide() {}, checkForUpdates() {}, showAbout() {}
+    });
+    const viewMenu = menu.find(m => m.label === '视图');
+    assert.ok(viewMenu && viewMenu.submenu.some(i => i.label === '左右分屏'));
 });

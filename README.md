@@ -91,10 +91,22 @@ npm run dist:arm64  # 打包 Windows ARM64 Setup.exe 与 Portable.exe
 | `⌘B` / `⌘I` / `⌘U` / `⌘K` | `Ctrl+B` / `Ctrl+I` / `Ctrl+U` / `Ctrl+K` | 加粗 / 斜体 / 下划线 / 插入链接 |
 | `⌘=` / `⌘-` / `⌥⌘0` | `Ctrl+=` / `Ctrl+-` / `Ctrl+Alt+0` | 放大 / 缩小 / 重置字号 |
 | `⌘V` (剪贴板图片) | `Ctrl+V` (剪贴板图片) | 保存截图为本地图片并自动插入 |
-| `⌘,` | `Ctrl+,` | 打开 6 标签设置中心 |
+| `⌘,` | `Ctrl+,` | 打开独立设置窗口 |
+| `⌘\` | `Ctrl+\` | 开关左右分屏对比 |
 | `⌘P` | `Ctrl+P` | 打印文档 |
 
 ## 更新日志
+
+### v2.2.0
+- **原生混合外壳与系统级材质（Phase 1 去套壳化）**：
+  - **100% 原生右键菜单**：文件树、标签页与编辑区（选区/链接/图片/空白画布）全面切换为 macOS 原生 `NSMenu`（配 SF Symbols 图标、原生词典查询与系统共享面板）及 Windows 原生 Electron `Menu.popup()`，彻底摆脱 HTML `<div>` 菜单边界限制。
+  - **原生毛玻璃 / Mica 窗口材质**：macOS 侧边栏与设置页侧边栏接入 `NSVisualEffectView(material: .sidebar, blendingMode: .behindWindow)` 并实时同步侧边栏拖拽宽度与收起动画；Windows 11（Build 22621+）自动启用原生 Mica 背景材质（Windows 10 优雅回退为纯色背景）。
+- **独立原生设置窗口 (`⌘,` / `Ctrl+,`)**：将 6 标签设置中心抽离为独立可拖动窗口（`settings.html` + `js/settings.js`），不再使用半透明遮罩覆盖主文档；调整主题、字号、行高、字体或自定义 CSS 时实时预览到全部主窗口，取消或关闭自动还原。
+- **左右双栏分屏对比 (`⌘\` / `Ctrl+\`)**：支持当前文档「实时预览 ↔ Markdown 源码」同步分屏，以及从文件树或标签页右键「在右侧分屏打开」两篇独立文档（独立滚动、独立模式切换预览/源码/只读、焦点感知 `⌘S`/`Ctrl+S` 保存与拖拽调整比例）。
+- **`juice` 命令行工具与 `juicemd://` URL Scheme**：
+  - macOS 新增内置 `scripts/juice` 与一键安装入口（`JuiceMD → 安装 juice 命令行工具…` 及设置页），支持 `juice .`、`juice README.md:42` 行号跳转、`-n` 新窗口以及 `git diff | juice` 标准输入管道渲染为新标签页。
+  - 双端统一支持 `juicemd://open?path=...&line=...&stdin=...` 协议唤醒与 `file:line` 参数解析（兼容 Windows 盘符路径）。
+- **macOS Finder 空格键 Quick Look 预览扩展**：新增内置 `JuiceMDQuickLook.appex`（`QLPreviewProvider` + `JavaScriptCore` 数据型 HTML 预览，声明 `net.daringfireball.markdown` 类型），在访达选中 `.md` 文件按空格即可离线渲染代码高亮、LaTeX 数学公式、6 类 Mermaid SVG 图表、表格、Callouts 并自动适配系统深浅色。
 
 ### v2.1.0
 - **修复自动补全破坏代码块与加粗输入**：重写 Markdown 感知的自动配对状态机（`TyporaEditor.computeAutoPairEdit`），连续输入三个反引号不再误补成四个，`**加粗**` 与单个 `*` 列表/乘法均可正常输入，同时支持 `~~~` 围栏代码块触发与默认代码块语言回退。

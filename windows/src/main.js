@@ -2,6 +2,7 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const {
     app,
@@ -23,12 +24,18 @@ const {
     SessionStore,
     MediaExportUtils,
     TranslationCache,
-    normalizePathForCompare
+    normalizePathForCompare,
+    isWindows11MicaSupported,
+    parseJuiceURL,
+    parseFilePathWithLine
 } = require('./core');
 const { Preferences } = require('./preferences');
 const { SecretStore } = require('./secret-store');
 const { TranslationService } = require('./translation-service');
 const { buildApplicationMenu } = require('./menu-builder');
+const { SettingsWindowController } = require('./settings-window');
+
+const USE_MICA = isWindows11MicaSupported(process.platform, os.release());
 
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'tiff', 'avif', 'heic']);
 const BLOCKED_EXECUTABLE_EXTENSIONS = new Set([
@@ -134,15 +141,25 @@ function makeRelativePath(targetPath, baseDir) {
     return targetPath;
 }
 
-function extractCliPaths(argv, cwd = process.cwd()) {
+function extractCliInputs(argv, cwd = process.cwd()) {
     const startIdx = app.isPackaged ? 1 : 2;
     const out = [];
     for (let i = startIdx; i < argv.length; i++) {
         const arg = argv[i];
-        if (!arg || arg.startsWith('-')) continue;
-        const resolved = path.isAbsolute(arg) ? arg : path.resolve(cwd || process.cwd(), arg);
+        if (!arg) continue;
+        if (/^juicemd:\/\//i.test(arg)) {
+            const req = parseJuiceURL(arg);
+            if (req) out.push(req);
+            continue;
+        }
+        if (arg.startsWith('-')) continue;
+        const parsed = parseFilePathWithLine(arg, (p) => {
+            const res = path.isAbsolute(p) ? p : path.resolve(cwd || process.cwd(), p);
+            return fs.existsSync(res);
+        });
+        const resolved = path.isAbsolute(parsed.path) ? parsed.path : path.resolve(cwd || process.cwd(), parsed.path);
         if (fs.existsSync(resolved)) {
-            out.push(resolved);
+            out.push({ kind: 'path', path: resolved, line: parsed.line, newWindow: false });
         }
     }
     return out;
@@ -151,10 +168,59 @@ function extractCliPaths(argv, cwd = process.cwd()) {
 let preferences;
 let secretStore;
 let translationService;
+let settingsWindowController = null;
 const controllers = new Set();
 const controllersByWebContentsId = new Map();
 let lastFocusedController = null;
 let currentAppMenu = null;
+
+function syncNativeThemeSource() {
+    if (!preferences) return;
+    if (preferences.followSystemAppearance) {
+        nativeTheme.themeSource = 'system';
+    } else {
+        const t = preferences.theme;
+        nativeTheme.themeSource = (t === 'night' || t === 'carbon') ? 'dark' : 'light';
+    }
+}
+
+function openSettingsWindow(tab = 'general') {
+    if (!settingsWindowController) {
+        settingsWindowController = new SettingsWindowController({
+            preferences,
+            secretStore,
+            translationService,
+            resourceLocator: ResourceLocator,
+            themeWindowStyle,
+            useMica: USE_MICA,
+            onPreferencesChanged: () => {
+                syncNativeThemeSource();
+                rebuildAppMenu();
+                broadcastPreferencesToAllWindows();
+                for (const c of controllers) {
+                    if (c.isAlive) c.execEditorCommand('showToast', '设置已保存');
+                }
+            },
+            onPreviewPreferences: (prefs) => {
+                for (const c of controllers) {
+                    if (!c.isAlive) continue;
+                    if (prefs.theme) c.applyWindowAppearance(prefs.theme);
+                    c.callRenderer('previewPreferences', prefs);
+                }
+            },
+            onRevertPreview: () => {
+                broadcastPreferencesToAllWindows();
+            },
+            onOpenShortcuts: () => {
+                (getActiveController() || createWindow()).execEditorCommand('showShortcuts');
+            },
+            onClosed: () => {
+                settingsWindowController = null;
+            }
+        });
+    }
+    settingsWindowController.show(tab);
+}
 
 function getActiveController() {
     const focused = BrowserWindow.getFocusedWindow();
@@ -188,7 +254,7 @@ function rebuildAppMenu() {
             const c = getActiveController();
             if (c && c.isAlive) c.win.close();
         },
-        openSettings: () => (getActiveController() || createWindow()).execEditorCommand('openSettings'),
+        openSettings: () => openSettingsWindow('general'),
         quit: () => app.quit(),
         exec: (cmd, arg) => getActiveController()?.execEditorCommand(cmd, arg),
         selectPageWidth: (width) => {
@@ -200,18 +266,28 @@ function rebuildAppMenu() {
         selectTheme: (theme) => {
             preferences.followSystemAppearance = false;
             preferences.recordThemeSelection(theme);
+            syncNativeThemeSource();
             rebuildAppMenu();
             for (const c of controllers) {
                 c.applyResolvedTheme(theme, false);
+            }
+            if (settingsWindowController) {
+                settingsWindowController.applyAppearance(theme);
+                settingsWindowController.pushSettings();
             }
         },
         toggleFollowSystemAppearance: () => {
             const next = !preferences.followSystemAppearance;
             preferences.followSystemAppearance = next;
+            syncNativeThemeSource();
             const resolved = preferences.effectiveTheme(nativeTheme.shouldUseDarkColors);
             rebuildAppMenu();
             for (const c of controllers) {
                 c.applyResolvedTheme(resolved, next);
+            }
+            if (settingsWindowController) {
+                settingsWindowController.applyAppearance(resolved);
+                settingsWindowController.pushSettings();
             }
         },
         toggleFullscreen: () => {
@@ -246,12 +322,12 @@ function rebuildAppMenu() {
 function showAboutDialog() {
     const parent = getActiveController()?.win;
     const archLabel = process.arch === 'arm64' ? 'Windows ARM64 原生版' : 'Windows x64 原生版';
-    const version = app.getVersion() || '2.1.0';
+    const version = app.getVersion() || '2.2.0';
     dialog.showMessageBox(parent || undefined, {
         type: 'info',
         title: '关于 JuiceMD',
         message: 'JuiceMD',
-        detail: `版本 ${version} (${archLabel})\n\n受 Typora 启发的极简跨平台 Markdown 阅读与写作应用。\n支持实时无缝渲染、浏览器式多标签页、划词与双语对照翻译、AI 划词问答、多主题切换、大纲导航、数学公式、流程图及 PDF/HTML 导出。`,
+        detail: `版本 ${version} (${archLabel})\n\n受 Typora 启发的轻量原生桌面 Markdown 阅读与写作应用。\n支持 Windows 11 Mica 材质、原生右键菜单、独立设置窗口、左右分屏、实时无缝渲染、多标签页、划词与双语对照翻译、AI 问答及 PDF/HTML 导出。`,
         buttons: ['好']
     });
 }
@@ -306,11 +382,12 @@ class WindowController {
             minHeight: 460,
             title: 'JuiceMD',
             icon: ResourceLocator.iconPath(),
-            backgroundColor: style.bg,
+            backgroundColor: USE_MICA ? '#00000000' : style.bg,
             ...(isWin ? {
+                ...(USE_MICA ? { backgroundMaterial: 'mica' } : {}),
                 titleBarStyle: 'hidden',
                 titleBarOverlay: {
-                    color: style.overlayBg,
+                    color: USE_MICA ? '#00000000' : style.overlayBg,
                     symbolColor: style.symbol,
                     height: 38
                 }
@@ -343,7 +420,12 @@ class WindowController {
 
         const resDir = ResourceLocator.webResourcesDirectory();
         if (resDir) {
-            this.win.loadFile(path.join(resDir, 'editor.html'));
+            this.win.loadFile(path.join(resDir, 'editor.html'), {
+                query: {
+                    vibrancy: USE_MICA ? '1' : '0',
+                    theme: effectiveTheme
+                }
+            });
         } else {
             this.win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(
                 '<html><body style="font-family:Segoe UI,sans-serif;padding:40px;"><h2>JuiceMD 资源加载失败</h2><p>未找到 WebResources/editor.html</p></body></html>'
@@ -488,11 +570,13 @@ class WindowController {
     applyWindowAppearance(theme) {
         if (!this.isAlive) return;
         const style = themeWindowStyle(theme);
-        this.win.setBackgroundColor(style.bg);
+        if (!USE_MICA) {
+            this.win.setBackgroundColor(style.bg);
+        }
         if (process.platform === 'win32' && typeof this.win.setTitleBarOverlay === 'function') {
             try {
                 this.win.setTitleBarOverlay({
-                    color: style.overlayBg,
+                    color: USE_MICA ? '#00000000' : style.overlayBg,
                     symbolColor: style.symbol,
                     height: 38
                 });
@@ -594,6 +678,7 @@ class WindowController {
         switch (action) {
             case 'ready': {
                 this.isWebReady = true;
+                this.callRenderer('setPlatformCapabilities', { vibrancy: USE_MICA });
                 this.callRenderer(
                     'applyPreferences',
                     preferences.toDictionary(secretStore, translationService, nativeTheme.shouldUseDarkColors)
@@ -680,7 +765,21 @@ class WindowController {
                 if (typeof payload.open === 'boolean') preferences.sidebarOpen = payload.open;
                 break;
             case 'sidebarWidthChanged':
-                if (typeof payload.width === 'number') preferences.sidebarWidth = payload.width;
+                if (typeof payload.width === 'number' && !payload.live) {
+                    preferences.sidebarWidth = payload.width;
+                }
+                break;
+            case 'showContextMenu':
+                this.handleShowContextMenu(payload);
+                break;
+            case 'openSettingsWindow':
+                openSettingsWindow(payload.tab || 'general');
+                break;
+            case 'openInSplit':
+                if (payload.path) this.handleOpenInSplit(payload.path);
+                break;
+            case 'saveSplitDocument':
+                this.handleSaveSplitDocument(payload);
                 break;
             case 'popupAppMenu':
                 if (currentAppMenu && this.isAlive) {
@@ -1019,7 +1118,91 @@ class WindowController {
         this.execEditorCommand('showFiles');
     }
 
+    openStdinDocument(content, title = null) {
+        const run = () => {
+            const tab = this.tabManager.newUntitledTab(content || '', false);
+            if (title) tab.doc.customTitle = title;
+            tab.doc.isDirty = Boolean(content);
+            this.pushActiveDocumentToWeb();
+            this.execEditorCommand('showToast', '已从终端标准输入打开');
+            this.scheduleSessionSave();
+        };
+        if (this.isWebReady) run();
+        else this.pendingLoads.push(run);
+    }
+
+    handleOpenInSplit(filePath) {
+        try {
+            if (!fs.existsSync(filePath)) {
+                this.execEditorCommand('showToast', '文件不存在');
+                return;
+            }
+            const doc = new DocumentModel();
+            const content = doc.load(filePath);
+            this.callRenderer('openSecondaryDocument', {
+                path: doc.filePath,
+                baseDir: doc.baseDirectoryPath,
+                title: doc.title,
+                content,
+                mode: 'readonly'
+            });
+        } catch (err) {
+            dialog.showErrorBox('无法在分屏中打开文件', err.message || String(err));
+        }
+    }
+
+    _writeSplitDocument(filePath, content, silent = false) {
+        try {
+            const doc = new DocumentModel(filePath);
+            const savedPath = doc.save(content, filePath, preferences.lineEnding);
+            this.callRenderer('markSplitSaved', { path: savedPath, silent: Boolean(silent) });
+            return true;
+        } catch (err) {
+            dialog.showErrorBox('保存分屏文档失败', err.message || String(err));
+            return false;
+        }
+    }
+
+    handleSaveSplitDocument(payload) {
+        if (!payload.path || typeof payload.content !== 'string') return;
+        this._writeSplitDocument(payload.path, payload.content, Boolean(payload.silent));
+    }
+
+    handleShowContextMenu(payload) {
+        if (!this.isAlive || !payload.menuId || !Array.isArray(payload.items)) return;
+        const menuId = String(payload.menuId);
+        const template = payload.items.map((item) => {
+            if (item.type === 'separator') return { type: 'separator' };
+            return {
+                label: String(item.label || ''),
+                enabled: item.enabled !== false,
+                type: item.checked ? 'checkbox' : 'normal',
+                checked: Boolean(item.checked),
+                click: () => {
+                    this.callRenderer('onContextMenuSelect', { menuId, itemId: item.id });
+                }
+            };
+        });
+        if (template.length === 0) return;
+        const menu = Menu.buildFromTemplate(template);
+        menu.popup({
+            window: this.win,
+            x: typeof payload.x === 'number' ? Math.round(payload.x) : undefined,
+            y: typeof payload.y === 'number' ? Math.round(payload.y) : undefined
+        });
+    }
+
     async saveDocument(forceSaveAs = false, targetTab = null) {
+        if (!forceSaveAs && !targetTab && this.isWebReady && this.isAlive) {
+            try {
+                const target = await this.win.webContents.executeJavaScript(
+                    'window.JuiceApp ? window.JuiceApp.getSaveTarget() : { target: "primary" }'
+                );
+                if (target && target.target === 'split' && target.path && typeof target.content === 'string') {
+                    return this._writeSplitDocument(target.path, target.content, false);
+                }
+            } catch {}
+        }
         const tab = targetTab || this.activeTab;
         const expectedID = tab.id;
         const isActive = expectedID === this.tabManager.activeTabID;
@@ -1961,7 +2144,7 @@ class WindowController {
     }
 
     async checkForUpdates({ silentIfLatest = false, showModal = false } = {}) {
-        const currentVersion = app.getVersion() || '2.1.0';
+        const currentVersion = app.getVersion() || '2.2.0';
         const url = 'https://api.github.com/repos/cht-ux/JuiceMD/releases/latest';
         try {
             const resp = await fetch(url, {
@@ -2026,8 +2209,31 @@ function createWindow(opts = {}) {
     return new WindowController(opts);
 }
 
-function openExternalPaths(paths) {
-    for (const p of paths) {
+function openExternalInputs(inputs) {
+    for (const req of inputs) {
+        if (!req) continue;
+        if (req.kind === 'stdin' && req.tempPath) {
+            let text = '';
+            try {
+                text = fs.readFileSync(req.tempPath, 'utf8');
+            } catch {
+                continue;
+            } finally {
+                if (req.tempPath.includes('juicemd-stdin-')) {
+                    try { fs.unlinkSync(req.tempPath); } catch {}
+                }
+            }
+            const target = req.newWindow
+                ? createWindow({ allowSessionRestore: false })
+                : (getActiveController() || createWindow({ allowSessionRestore: false }));
+            target.openStdinDocument(text, req.title || null);
+            if (target.isAlive) {
+                if (target.win.isMinimized()) target.win.restore();
+                target.win.focus();
+            }
+            continue;
+        }
+        const p = req.path;
         let stat;
         try {
             stat = fs.statSync(p);
@@ -2035,15 +2241,17 @@ function openExternalPaths(paths) {
             continue;
         }
         if (stat.isDirectory()) {
-            createWindow({ initialFolderPath: p });
+            createWindow({ initialFolderPath: p, allowSessionRestore: false });
         } else {
-            const active = getActiveController();
+            const lineJump = req.line ? { line: req.line, query: '' } : null;
+            const active = !req.newWindow ? getActiveController() : null;
             if (active) {
-                active.openFile(p);
+                active.openFile(p, null, lineJump);
                 if (active.win.isMinimized()) active.win.restore();
                 active.win.focus();
             } else {
-                createWindow({ initialFilePath: p });
+                const wc = createWindow({ initialFilePath: p, allowSessionRestore: false });
+                if (lineJump) wc.openFile(p, null, lineJump);
             }
         }
     }
@@ -2059,9 +2267,9 @@ if (!gotLock) {
     }
 
     app.on('second-instance', (_event, argv, workingDirectory) => {
-        const cliPaths = extractCliPaths(argv, workingDirectory);
-        if (cliPaths.length > 0) {
-            openExternalPaths(cliPaths);
+        const inputs = extractCliInputs(argv, workingDirectory);
+        if (inputs.length > 0) {
+            openExternalInputs(inputs);
             return;
         }
         const active = getActiveController();
@@ -2077,6 +2285,11 @@ if (!gotLock) {
         preferences = new Preferences();
         secretStore = new SecretStore(null, safeStorage);
         translationService = new TranslationService(preferences, secretStore);
+        syncNativeThemeSource();
+
+        if (app.isPackaged && typeof app.setAsDefaultProtocolClient === 'function') {
+            try { app.setAsDefaultProtocolClient('juicemd'); } catch {}
+        }
 
         protocol.handle('juicemd-local', async (request) => {
             try {
@@ -2099,8 +2312,13 @@ if (!gotLock) {
         });
 
         ipcMain.on('juicemd-action', (event, msg) => {
+            if (!msg || !msg.action) return;
+            if (settingsWindowController && settingsWindowController.webContentsId === event.sender.id) {
+                settingsWindowController.handleAction(msg.action, msg.payload || {});
+                return;
+            }
             const ctrl = controllersByWebContentsId.get(event.sender.id);
-            if (!ctrl || !msg || !msg.action) return;
+            if (!ctrl) return;
             ctrl.handleAction(msg.action, msg.payload || {});
         });
 
@@ -2113,11 +2331,15 @@ if (!gotLock) {
             for (const c of controllers) {
                 c.applyResolvedTheme(resolved, true);
             }
+            if (settingsWindowController) {
+                settingsWindowController.applyAppearance(resolved);
+                settingsWindowController.pushSettings();
+            }
         });
 
-        const cliPaths = extractCliPaths(process.argv, process.cwd());
-        if (cliPaths.length > 0) {
-            openExternalPaths(cliPaths);
+        const inputs = extractCliInputs(process.argv, process.cwd());
+        if (inputs.length > 0) {
+            openExternalInputs(inputs);
         }
         if (controllers.size === 0) {
             createWindow();
