@@ -689,4 +689,24 @@ test('Phase 1 helpers: Win11 Mica detection, juicemd:// URL parsing, file:line, 
     });
     const viewMenu = menu.find(m => m.label === '视图');
     assert.ok(viewMenu && viewMenu.submenu.some(i => i.label === '左右分屏'));
+
+    // Untouched TyporaEditor preserves raw markdown (trailing newline / single newline) and stays clean
+    const vmCtx = makeFrontendVM();
+    vmCtx.__raw = '# Title\nSingle line gap\n\n\nTrailing\n';
+    vmCtx.document = {
+        addEventListener() {},
+        createElement() {
+            return { innerHTML: '', value: '', dataset: {}, className: '', style: {}, classList: { add(){}, remove(){}, toggle(){} }, appendChild(){} };
+        }
+    };
+    const snap = vm.runInContext(`
+        (function() {
+            const fake = { innerHTML: '', value: '', dataset: {}, addEventListener(){}, querySelector(){ return null; }, querySelectorAll(){ return []; }, appendChild(){}, style: {}, classList: { add(){}, remove(){}, toggle(){} } };
+            const ed = new TyporaEditor({ writeEl: fake, scrollerEl: fake, sourceViewEl: fake, sourceTextarea: fake, sourceGutter: fake });
+            ed.loadMarkdown(__raw, true);
+            return { md: ed.getMarkdown(), dirty: ed.isDirty() };
+        })();
+    `, vmCtx);
+    assert.equal(snap.md, vmCtx.__raw);
+    assert.equal(snap.dirty, false);
 });

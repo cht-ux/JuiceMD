@@ -782,8 +782,9 @@
         });
     }
 
+    const boot = global.__JUICE_BOOT__ || {};
     const params = new URLSearchParams(window.location.search || '');
-    const initialTab = params.get('tab');
+    const initialTab = boot.tab || params.get('tab');
     if (initialTab) switchTab(initialTab);
     sendToNative('ready');
 })(window);

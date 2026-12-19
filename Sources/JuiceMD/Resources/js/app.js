@@ -201,7 +201,10 @@
         btnSplitModePreview: document.getElementById('btn-split-mode-preview'),
         btnSplitModeSource: document.getElementById('btn-split-mode-source'),
         btnSplitModeReadonly: document.getElementById('btn-split-mode-readonly'),
+        btnSplitSwap: document.getElementById('btn-split-swap'),
         btnSplitClose: document.getElementById('btn-split-close'),
+        splitDropZone: document.getElementById('split-drop-zone'),
+        splitDropLabel: document.getElementById('split-drop-label'),
         splitEditorScroller: document.getElementById('split-editor-scroller'),
         splitWriteEl: document.getElementById('split-write'),
         splitSourceView: document.getElementById('split-source-view'),
@@ -295,6 +298,7 @@
         open: false,
         synced: true, // true: mirror current document; false: independent file
         mode: 'source', // 'preview' | 'source' | 'readonly'
+        tabId: null,
         path: null,
         baseDir: null,
         title: '',
@@ -434,18 +438,20 @@
 
         if (opts.synced === false && typeof opts.content === 'string') {
             splitState.synced = false;
+            splitState.tabId = opts.tabId || null;
             splitState.path = opts.path || null;
             splitState.baseDir = opts.baseDir || null;
             splitState.title = opts.title || pathBasename(opts.path) || '分屏文档';
-            splitState.dirty = false;
+            splitState.dirty = Boolean(opts.dirty);
             isSyncingFromPrimary = true;
             splitEditor.loadMarkdown(opts.content, true);
             isSyncingFromPrimary = false;
-            applySplitMode(opts.mode || 'readonly');
+            applySplitMode(opts.mode || 'preview');
             if (el.splitEditorScroller) el.splitEditorScroller.scrollTop = 0;
             setFocusedPane('secondary');
         } else {
             splitState.synced = true;
+            splitState.tabId = null;
             splitState.path = null;
             splitState.baseDir = null;
             splitState.title = '';
@@ -461,10 +467,16 @@
     function closeSplitView() {
         if (!el.splitContainer || !el.secondaryPane || !el.splitResizer) return;
         if (!splitState.open) return;
-        if (!splitState.synced && splitState.dirty && splitState.path) {
-            sendToNative('saveSplitDocument', { path: splitState.path, content: splitEditor.getMarkdown(), silent: true });
+        if (!splitState.synced && splitState.dirty && (splitState.tabId || splitState.path)) {
+            sendToNative('saveSplitDocument', {
+                tabId: splitState.tabId || undefined,
+                path: splitState.path || undefined,
+                content: splitEditor.getMarkdown(),
+                silent: true
+            });
         }
         splitState.open = false;
+        splitState.tabId = null;
         splitState.dirty = false;
         el.splitContainer.classList.remove('is-split');
         el.secondaryPane.classList.add('hidden');
@@ -487,6 +499,22 @@
     if (el.secondaryPane) el.secondaryPane.addEventListener('mousedown', () => setFocusedPane('secondary'));
     if (el.btnSplitToggle) el.btnSplitToggle.addEventListener('click', toggleSplitView);
     if (el.btnSplitClose) el.btnSplitClose.addEventListener('click', closeSplitView);
+    if (el.btnSplitSwap) {
+        el.btnSplitSwap.addEventListener('click', () => {
+            if (!splitState.open) return;
+            if (splitState.synced) {
+                toggleSourceMode();
+                applySplitMode(editor.sourceMode ? 'preview' : 'source');
+                return;
+            }
+            sendToNative('swapSplitWithActive', {
+                tabId: splitState.tabId || undefined,
+                path: splitState.path || undefined,
+                content: splitEditor.getMarkdown(),
+                dirty: splitState.dirty
+            });
+        });
+    }
     if (el.btnSplitModePreview) el.btnSplitModePreview.addEventListener('click', () => applySplitMode('preview'));
     if (el.btnSplitModeSource) el.btnSplitModeSource.addEventListener('click', () => applySplitMode('source'));
     if (el.btnSplitModeReadonly) el.btnSplitModeReadonly.addEventListener('click', () => applySplitMode('readonly'));
@@ -622,8 +650,76 @@
         }
     }
 
-    // ==================== Browser-Style Document Tab Bar ====================
+    // ==================== Browser-Style Document Tab Bar & Drag-to-Split ====================
     let draggedTabId = null;
+    let draggedFilePath = null;
+    let activeSplitDropSide = null;
+
+    function hideSplitDropZone() {
+        activeSplitDropSide = null;
+        if (el.splitDropZone) el.splitDropZone.classList.add('hidden');
+    }
+
+    function hasInternalSplitDrag(e) {
+        if (draggedTabId || draggedFilePath) return true;
+        const types = e.dataTransfer && e.dataTransfer.types ? Array.from(e.dataTransfer.types) : [];
+        return types.includes('text/juicemd-tab') || types.includes('text/juicemd-file');
+    }
+
+    if (el.splitContainer) {
+        el.splitContainer.addEventListener('dragover', (e) => {
+            if (!hasInternalSplitDrag(e)) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            const rect = el.splitContainer.getBoundingClientRect();
+            const relX = rect.width > 0 ? (e.clientX - rect.left) / rect.width : 0.7;
+            if (relX >= 0.5) {
+                activeSplitDropSide = 'right';
+                if (el.splitDropZone) {
+                    el.splitDropZone.classList.remove('hidden', 'side-left');
+                    el.splitDropZone.classList.add('side-right');
+                }
+                if (el.splitDropLabel) el.splitDropLabel.textContent = '释放以在右侧分屏打开';
+            } else {
+                activeSplitDropSide = 'left';
+                if (el.splitDropZone) {
+                    el.splitDropZone.classList.remove('hidden', 'side-right');
+                    el.splitDropZone.classList.add('side-left');
+                }
+                if (el.splitDropLabel) el.splitDropLabel.textContent = '释放以在左侧打开';
+            }
+        });
+        el.splitContainer.addEventListener('dragleave', (e) => {
+            if (!el.splitContainer.contains(e.relatedTarget)) {
+                hideSplitDropZone();
+            }
+        });
+        el.splitContainer.addEventListener('drop', (e) => {
+            if (!hasInternalSplitDrag(e)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const side = activeSplitDropSide || 'right';
+            const tabId = draggedTabId || e.dataTransfer.getData('text/juicemd-tab') || '';
+            const filePath = draggedFilePath || e.dataTransfer.getData('text/juicemd-file') || '';
+            draggedTabId = null;
+            draggedFilePath = null;
+            hideSplitDropZone();
+
+            if (tabId) {
+                if (side === 'right') {
+                    sendToNative('openTabInSplit', { tabId });
+                } else {
+                    sendToNative('selectTab', { id: tabId });
+                }
+            } else if (filePath) {
+                if (side === 'right') {
+                    sendToNative('openInSplit', { path: filePath });
+                } else {
+                    sendToNative('openFile', { path: filePath });
+                }
+            }
+        });
+    }
 
     function renderTabBar() {
         if (!el.tabStrip) return;
@@ -696,6 +792,7 @@
 
             tabEl.addEventListener('dragend', () => {
                 draggedTabId = null;
+                hideSplitDropZone();
                 el.tabStrip.querySelectorAll('.doc-tab').forEach(n => {
                     n.classList.remove('is-dragging', 'drag-over-left', 'drag-over-right');
                 });
@@ -960,7 +1057,19 @@
         const isActive = state.filePath && state.filePath === file.path;
         row.className = 'tree-row tree-file' + (isActive ? ' is-active' : '');
         row.style.paddingLeft = (12 + depth * 14) + 'px';
-        row.title = file.path;
+        row.title = file.path + '（可拖至右侧编辑区开启分屏）';
+        row.draggable = true;
+        row.addEventListener('dragstart', (e) => {
+            draggedFilePath = file.path;
+            row.classList.add('is-dragging');
+            e.dataTransfer.effectAllowed = 'copyMove';
+            e.dataTransfer.setData('text/juicemd-file', file.path);
+        });
+        row.addEventListener('dragend', () => {
+            draggedFilePath = null;
+            row.classList.remove('is-dragging');
+            hideSplitDropZone();
+        });
 
         const dotIdx = file.name.lastIndexOf('.');
         const base = dotIdx > 0 ? file.name.slice(0, dotIdx) : file.name;
@@ -2457,7 +2566,7 @@
     // ==================== Drag & Drop Visual Feedback ====================
     let dragDepth = 0;
     function isFileDrag(e) {
-        if (draggedTabId) return false;
+        if (draggedTabId || draggedFilePath) return false;
         const types = e.dataTransfer && e.dataTransfer.types ? Array.from(e.dataTransfer.types) : [];
         return types.includes('Files');
     }
@@ -2506,6 +2615,8 @@
         },
 
         loadDocument(payload) {
+            clearTimeout(contentSyncTimer);
+            contentSyncTimer = null;
             state.tabId = payload.tabId || state.tabId;
             state.filePath = payload.path || null;
             state.baseDir = payload.baseDir || null;
@@ -2572,7 +2683,8 @@
         getTabSnapshot() {
             return {
                 content: editor.getMarkdown(),
-                scrollTop: el.editorScroller.scrollTop || 0
+                scrollTop: el.editorScroller.scrollTop || 0,
+                dirty: typeof editor.isDirty === 'function' ? editor.isDirty() : false
             };
         },
 
@@ -2604,6 +2716,9 @@
             if (typeof caps.vibrancy === 'boolean') {
                 document.documentElement.classList.toggle('has-vibrancy', caps.vibrancy);
             }
+            if (typeof caps.liquidGlass === 'boolean') {
+                document.documentElement.classList.toggle('has-liquid-glass', caps.liquidGlass);
+            }
         },
 
         onContextMenuSelect(payload) {
@@ -2615,15 +2730,22 @@
             }
         },
 
+        openSyncedSplit() {
+            openSplitView({ synced: true });
+            showToast('已开启左右分屏（源码同步）');
+        },
+
         openSecondaryDocument(payload) {
             if (!payload) return;
             openSplitView({
                 synced: false,
+                tabId: payload.tabId || null,
                 path: payload.path || null,
                 baseDir: payload.baseDir || null,
                 title: payload.title || pathBasename(payload.path) || '分屏文档',
                 content: payload.content || '',
-                mode: payload.mode || 'readonly'
+                dirty: Boolean(payload.dirty),
+                mode: payload.mode || 'preview'
             });
         },
 
@@ -2638,10 +2760,11 @@
         },
 
         getSaveTarget() {
-            if (splitState.open && !splitState.synced && focusedPane === 'secondary' && splitState.path && splitEditor) {
+            if (splitState.open && !splitState.synced && focusedPane === 'secondary' && (splitState.tabId || splitState.path) && splitEditor) {
                 return {
                     target: 'split',
-                    path: splitState.path,
+                    tabId: splitState.tabId || undefined,
+                    path: splitState.path || undefined,
                     content: splitEditor.getMarkdown()
                 };
             }

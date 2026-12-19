@@ -43,6 +43,8 @@
 
             this.undoStack = [];
             this.redoStack = [];
+            this._originalMarkdown = '';
+            this._hasUserEdited = false;
             this._isApplyingHistory = false;
             this._historyTimer = null;
             this._blurTimer = null;
@@ -271,6 +273,7 @@
 
             // Source textarea events
             this.sourceTextarea.addEventListener('input', () => {
+                this._hasUserEdited = true;
                 this._updateSourceGutter();
                 this._scheduleHistoryPush();
                 this.onChange(this.sourceTextarea.value, true);
@@ -525,6 +528,8 @@
             this.onOutlineChange(this.outline);
 
             if (resetHistory) {
+                this._originalMarkdown = raw;
+                this._hasUserEdited = false;
                 this.undoStack = [raw];
                 this.redoStack = [];
             }
@@ -541,8 +546,18 @@
             if (this.sourceMode) {
                 return this.sourceTextarea.value;
             }
+            if (!this._hasUserEdited && this.activeIndex === -1) {
+                return this._originalMarkdown;
+            }
             this._commitActiveEditorSilent();
+            if (!this._hasUserEdited) {
+                return this._originalMarkdown;
+            }
             return this.blocks.map(b => b.raw).join('\n\n');
+        }
+
+        isDirty() {
+            return Boolean(this._hasUserEdited);
         }
 
         _syncOutlineFromRaw(raw) {
@@ -1840,8 +1855,9 @@
             const current = this.undoStack.pop();
             this.redoStack.push(current);
             const prev = this.undoStack[this.undoStack.length - 1];
+            this._hasUserEdited = (prev !== this._originalMarkdown);
             this.loadMarkdown(prev, false);
-            this.onChange(prev, true);
+            this.onChange(prev, this._hasUserEdited);
             this._isApplyingHistory = false;
         }
 
@@ -1850,12 +1866,14 @@
             this._isApplyingHistory = true;
             const next = this.redoStack.pop();
             this.undoStack.push(next);
+            this._hasUserEdited = (next !== this._originalMarkdown);
             this.loadMarkdown(next, false);
-            this.onChange(next, true);
+            this.onChange(next, this._hasUserEdited);
             this._isApplyingHistory = false;
         }
 
         _emitChange(pushHistory = true) {
+            this._hasUserEdited = true;
             const md = this.getMarkdown();
             if (pushHistory) this._scheduleHistoryPush();
             this.onChange(md, true);

@@ -742,4 +742,29 @@ final class JuiceMDTests: XCTestCase {
         stdinDoc.customTitle = "终端输入.md"
         XCTAssertEqual(stdinDoc.title, "终端输入.md")
     }
+
+    func testTyporaEditorPreservesUntouchedRawMarkdownAndCleanState() throws {
+        let ctx = try makeJSContext()
+        let rawDoc = "# Title\nParagraph right below\n\n\nEnd with trailing newline\n"
+        ctx.setObject(rawDoc, forKeyedSubscript: "__rawDoc" as NSString)
+        let result = ctx.evaluateScript("""
+            (function() {
+                var fakeEl = { innerHTML: '', value: '', dataset: {}, className: '', addEventListener: function(){}, querySelector: function(){ return null; }, querySelectorAll: function(){ return []; }, appendChild: function(){}, style: {}, classList: { add:function(){}, remove:function(){}, toggle:function(){} } };
+                window.document = { addEventListener: function(){}, createElement: function(){ return { innerHTML: '', value: '', dataset: {}, className: '', style: {}, classList: fakeEl.classList, appendChild: function(){} }; } };
+                var ed = new TyporaEditor({
+                    writeEl: fakeEl,
+                    scrollerEl: fakeEl,
+                    sourceViewEl: fakeEl,
+                    sourceTextarea: fakeEl,
+                    sourceGutter: fakeEl
+                });
+                ed.loadMarkdown(__rawDoc, true);
+                var untouched = ed.getMarkdown();
+                var dirtyBefore = ed.isDirty();
+                return { untouched: untouched, dirtyBefore: dirtyBefore };
+            })();
+        """)?.toDictionary()
+        XCTAssertEqual(result?["untouched"] as? String, rawDoc)
+        XCTAssertEqual(result?["dirtyBefore"] as? Bool, false)
+    }
 }

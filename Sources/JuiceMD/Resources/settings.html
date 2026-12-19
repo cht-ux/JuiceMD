@@ -6,14 +6,19 @@
     <title>JuiceMD 设置</title>
     <script>
         (function () {
+            var boot = window.__JUICE_BOOT__ || {};
             var q = new URLSearchParams(window.location.search || '');
-            var isWin = (window.juiceBridge && window.juiceBridge.isWindows) || /Win/i.test(navigator.platform || navigator.userAgent || '');
+            var isWin = boot.platform === 'win' || (window.juiceBridge && window.juiceBridge.isWindows) || /Win/i.test(navigator.platform || navigator.userAgent || '');
             document.documentElement.classList.add(isWin ? 'platform-win' : 'platform-mac');
-            if (q.get('vibrancy') === '1') {
+            if (boot.vibrancy === true || q.get('vibrancy') === '1') {
                 document.documentElement.classList.add('has-vibrancy');
             }
-            if (q.get('theme')) {
-                document.documentElement.setAttribute('data-theme', q.get('theme'));
+            if (boot.liquidGlass === true || q.get('liquidGlass') === '1') {
+                document.documentElement.classList.add('has-liquid-glass');
+            }
+            var initialTheme = boot.theme || q.get('theme');
+            if (initialTheme) {
+                document.documentElement.setAttribute('data-theme', initialTheme);
             }
         })();
     </script>

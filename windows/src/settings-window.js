@@ -362,7 +362,7 @@ class SettingsWindowController {
     }
 
     async _checkUpdates() {
-        const currentVersion = app.getVersion() || '2.2.0';
+        const currentVersion = app.getVersion() || '2.3.0';
         try {
             const resp = await fetch('https://api.github.com/repos/cht-ux/JuiceMD/releases/latest', {
                 headers: {

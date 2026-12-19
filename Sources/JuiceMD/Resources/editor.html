@@ -6,14 +6,19 @@
     <title>JuiceMD</title>
     <script>
         (function () {
+            var boot = window.__JUICE_BOOT__ || {};
             var q = new URLSearchParams(window.location.search || '');
-            var isWin = (window.juiceBridge && window.juiceBridge.isWindows) || /Win/i.test(navigator.platform || navigator.userAgent || '');
+            var isWin = boot.platform === 'win' || (window.juiceBridge && window.juiceBridge.isWindows) || /Win/i.test(navigator.platform || navigator.userAgent || '');
             document.documentElement.classList.add(isWin ? 'platform-win' : 'platform-mac');
-            if (q.get('vibrancy') === '1') {
+            if (boot.vibrancy === true || q.get('vibrancy') === '1') {
                 document.documentElement.classList.add('has-vibrancy');
             }
-            if (q.get('theme')) {
-                document.documentElement.setAttribute('data-theme', q.get('theme'));
+            if (boot.liquidGlass === true || q.get('liquidGlass') === '1') {
+                document.documentElement.classList.add('has-liquid-glass');
+            }
+            var initialTheme = boot.theme || q.get('theme');
+            if (initialTheme) {
+                document.documentElement.setAttribute('data-theme', initialTheme);
             }
         })();
     </script>
@@ -166,6 +171,7 @@
                             <span id="split-pane-badge" class="split-pane-badge">源码同步</span>
                         </div>
                         <div class="split-pane-actions">
+                            <button type="button" id="btn-split-swap" class="split-pane-btn" title="交换左右窗格">⇄</button>
                             <button type="button" id="btn-split-mode-preview" class="split-pane-btn" title="实时预览模式">预览</button>
                             <button type="button" id="btn-split-mode-source" class="split-pane-btn" title="Markdown 源码模式">源码</button>
                             <button type="button" id="btn-split-mode-readonly" class="split-pane-btn" title="只读阅读模式">只读</button>
@@ -180,6 +186,11 @@
                         <textarea id="split-source-textarea" class="source-textarea" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="输入 Markdown 源码..."></textarea>
                     </div>
                 </section>
+
+                <div id="split-drop-zone" class="split-drop-zone side-right hidden" aria-hidden="true">
+                    <svg width="26" height="26" viewBox="0 0 24 24" fill="none"><rect x="3" y="4" width="18" height="16" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M12 4v16" stroke="currentColor" stroke-width="1.8"/></svg>
+                    <span id="split-drop-label">释放以在右侧分屏打开</span>
+                </div>
             </div>
 
             <!-- Bottom Status Bar (Typora Signature Footer) -->

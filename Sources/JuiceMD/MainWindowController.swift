@@ -10,8 +10,17 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
     let workspace = WorkspaceModel()
     let sessionStore = SessionStore()
     private var webView: JuiceWebView!
-    private var sidebarVisualEffectView: NSVisualEffectView!
+    private var sidebarBackingView: NSVisualEffectView?
+    private var sidebarGlassView: NSView?
     private var sidebarWidthConstraint: NSLayoutConstraint!
+    private var sidebarGlassWidthConstraint: NSLayoutConstraint?
+
+    static var supportsLiquidGlass: Bool {
+        if #available(macOS 26.0, *) {
+            return true
+        }
+        return false
+    }
     private var isWebReady = false
     private var pendingLoads: [() -> Void] = []
     private var sessionSaveWorkItem: DispatchWorkItem?
@@ -109,23 +118,65 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         fatalError("init(coder:) not implemented")
     }
 
+    static func glassTintColor(for theme: String) -> NSColor {
+        switch theme {
+        case "newsprint":
+            return NSColor(srgbRed: 0.95, green: 0.94, blue: 0.91, alpha: 0.36)
+        case "gothic":
+            return NSColor(srgbRed: 0.95, green: 0.96, blue: 0.97, alpha: 0.32)
+        case "night":
+            return NSColor(srgbRed: 0.18, green: 0.20, blue: 0.22, alpha: 0.36)
+        case "carbon":
+            return NSColor(srgbRed: 0.08, green: 0.09, blue: 0.11, alpha: 0.42)
+        default:
+            return NSColor(srgbRed: 0.98, green: 0.98, blue: 0.99, alpha: 0.30)
+        }
+    }
+
     private func setupWebView() {
         let bounds = window!.contentView!.bounds
         let container = NSView(frame: bounds)
         container.autoresizingMask = [.width, .height]
 
         let initialWidth = Preferences.shared.sidebarOpen ? CGFloat(Preferences.shared.sidebarWidth) : 0
-        let vibrant = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: initialWidth, height: bounds.height))
-        vibrant.material = .sidebar
-        vibrant.blendingMode = .behindWindow
-        vibrant.state = .followsWindowActiveState
-        vibrant.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(vibrant)
-        self.sidebarVisualEffectView = vibrant
+        let bootTheme = Preferences.shared.effectiveTheme(systemIsDark: AppDelegate.isSystemDarkMode)
+
+        var backingView: NSVisualEffectView?
+        var glassView: NSView?
+        if #available(macOS 26.0, *) {
+            // Flush edge-to-edge native Liquid Glass sidebar so there is no detached gap,
+            // no cramped traffic lights, and gentle theme-matched tinting keeps text calm & legible.
+            let glass = NSGlassEffectView(frame: NSRect(x: 0, y: 0, width: initialWidth, height: bounds.height))
+            glass.style = .regular
+            glass.cornerRadius = 0
+            glass.tintColor = Self.glassTintColor(for: bootTheme)
+            glass.contentView = NSView()
+            glass.translatesAutoresizingMaskIntoConstraints = false
+            glass.isHidden = !Preferences.shared.sidebarOpen
+            glass.alphaValue = Preferences.shared.sidebarOpen ? 1 : 0
+            container.addSubview(glass)
+            glassView = glass
+        } else {
+            let backing = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: initialWidth, height: bounds.height))
+            backing.material = .sidebar
+            backing.blendingMode = .behindWindow
+            backing.state = .active
+            backing.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(backing)
+            backingView = backing
+        }
+        self.sidebarBackingView = backingView
+        self.sidebarGlassView = glassView
 
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(LocalAssetSchemeHandler(), forURLScheme: LocalAssetSchemeHandler.scheme)
         config.userContentController.add(WeakScriptMessageProxy(self), name: "juicemd")
+        let bootScript = WKUserScript(
+            source: "window.__JUICE_BOOT__ = \(jsonString(["platform": "mac", "vibrancy": true, "liquidGlass": Self.supportsLiquidGlass, "theme": bootTheme]));",
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true
+        )
+        config.userContentController.addUserScript(bootScript)
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
         config.preferences.shouldPrintBackgrounds = true
 
@@ -133,41 +184,48 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         view.translatesAutoresizingMaskIntoConstraints = false
         view.navigationDelegate = self
         view.setValue(false, forKey: "drawsBackground")
+        view.underPageBackgroundColor = .clear
         view.onDropURLs = { [weak self] urls in
             self?.handleDroppedURLs(urls)
         }
         self.webView = view
         container.addSubview(view)
 
-        let widthConstraint = vibrant.widthAnchor.constraint(equalToConstant: initialWidth)
-        self.sidebarWidthConstraint = widthConstraint
-        NSLayoutConstraint.activate([
-            vibrant.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            vibrant.topAnchor.constraint(equalTo: container.topAnchor),
-            vibrant.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            widthConstraint,
-
+        var constraints: [NSLayoutConstraint] = [
             view.leadingAnchor.constraint(equalTo: container.leadingAnchor),
             view.trailingAnchor.constraint(equalTo: container.trailingAnchor),
             view.topAnchor.constraint(equalTo: container.topAnchor),
             view.bottomAnchor.constraint(equalTo: container.bottomAnchor)
-        ])
+        ]
+        if let glass = glassView {
+            let glassWidthConstraint = glass.widthAnchor.constraint(equalToConstant: initialWidth)
+            self.sidebarGlassWidthConstraint = glassWidthConstraint
+            constraints.append(contentsOf: [
+                glass.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                glass.topAnchor.constraint(equalTo: container.topAnchor),
+                glass.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                glassWidthConstraint
+            ])
+        }
+        if let backing = backingView {
+            let widthConstraint = backing.widthAnchor.constraint(equalToConstant: initialWidth)
+            self.sidebarWidthConstraint = widthConstraint
+            constraints.append(contentsOf: [
+                backing.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                backing.topAnchor.constraint(equalTo: container.topAnchor),
+                backing.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                widthConstraint
+            ])
+        }
+        NSLayoutConstraint.activate(constraints)
 
+        window?.isOpaque = false
+        window?.backgroundColor = .clear
+        window?.hasShadow = true
         window?.contentView = container
 
         if let resDir = ResourceLocator.webResourcesDirectory() {
             let htmlURL = resDir.appendingPathComponent("editor.html")
-            let theme = Preferences.shared.effectiveTheme(systemIsDark: AppDelegate.isSystemDarkMode)
-            if var comps = URLComponents(url: htmlURL, resolvingAgainstBaseURL: false) {
-                comps.queryItems = [
-                    URLQueryItem(name: "vibrancy", value: "1"),
-                    URLQueryItem(name: "theme", value: theme)
-                ]
-                if let urlWithQuery = comps.url {
-                    view.loadFileURL(urlWithQuery, allowingReadAccessTo: resDir)
-                    return
-                }
-            }
             view.loadFileURL(htmlURL, allowingReadAccessTo: resDir)
         } else {
             view.loadHTMLString("<html><body style='font-family:-apple-system;padding:40px;'><h2>JuiceMD 资源加载失败</h2><p>未找到 WebResources/editor.html</p></body></html>", baseURL: nil)
@@ -176,30 +234,47 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
 
     private func updateSidebarVibrancy(open: Bool, width: Int, animated: Bool) {
         let target = open ? CGFloat(max(180, min(460, width))) : 0
-        guard let constraint = sidebarWidthConstraint else { return }
-        if abs(constraint.constant - target) < 0.5 { return }
+        if let glassConstraint = sidebarGlassWidthConstraint {
+            if abs(glassConstraint.constant - target) < 0.5 && (sidebarGlassView?.isHidden == !open) { return }
+        } else if let constraint = sidebarWidthConstraint {
+            if abs(constraint.constant - target) < 0.5 { return }
+        } else {
+            return
+        }
+        if open {
+            sidebarGlassView?.isHidden = false
+        }
         if animated {
-            NSAnimationContext.runAnimationGroup { ctx in
+            NSAnimationContext.runAnimationGroup({ ctx in
                 ctx.duration = 0.16
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                constraint.animator().constant = target
-            }
+                sidebarWidthConstraint?.animator().constant = target
+                sidebarGlassWidthConstraint?.animator().constant = target
+                sidebarGlassView?.animator().alphaValue = open ? 1 : 0
+            }, completionHandler: { [weak self] in
+                Task { @MainActor in
+                    guard let self else { return }
+                    if !open && (self.sidebarGlassWidthConstraint?.constant ?? 0) < 0.5 {
+                        self.sidebarGlassView?.isHidden = true
+                    }
+                }
+            })
         } else {
-            constraint.constant = target
+            sidebarWidthConstraint?.constant = target
+            sidebarGlassWidthConstraint?.constant = target
+            sidebarGlassView?.alphaValue = open ? 1 : 0
+            sidebarGlassView?.isHidden = !open
         }
     }
 
     private func applyWindowAppearance(for theme: String) {
         let isDark = (theme == "night" || theme == "carbon")
         window?.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-        if isDark {
-            window?.backgroundColor = theme == "carbon"
-                ? NSColor(red: 0.078, green: 0.086, blue: 0.102, alpha: 1)
-                : NSColor(red: 0.212, green: 0.231, blue: 0.251, alpha: 1)
-        } else {
-            window?.backgroundColor = theme == "newsprint"
-                ? NSColor(red: 0.953, green: 0.949, blue: 0.933, alpha: 1)
-                : NSColor.white
+        window?.isOpaque = false
+        window?.backgroundColor = .clear
+        window?.hasShadow = true
+        if #available(macOS 26.0, *), let glass = sidebarGlassView as? NSGlassEffectView {
+            glass.tintColor = Self.glassTintColor(for: theme)
         }
     }
 
@@ -268,7 +343,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
                 return
             }
             if self.tabManager.activeTabID == expectedID, let dict = result as? [String: Any] {
-                if let text = dict["content"] as? String {
+                let jsDirty = (dict["dirty"] as? Bool) ?? false
+                if jsDirty, let text = dict["content"] as? String {
                     let normNew = text.replacingOccurrences(of: "\r\n", with: "\n")
                     let normOld = current.doc.content.replacingOccurrences(of: "\r\n", with: "\n")
                     if normNew != normOld {
@@ -366,7 +442,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         case "ready":
             isWebReady = true
             let prefsJSON = jsonString(Preferences.shared.toDictionary())
-            callJS("window.JuiceApp && window.JuiceApp.setPlatformCapabilities({ vibrancy: true });")
+            callJS("window.JuiceApp && window.JuiceApp.setPlatformCapabilities(\(jsonString(["vibrancy": true, "liquidGlass": Self.supportsLiquidGlass])));")
             callJS("window.JuiceApp && window.JuiceApp.applyPreferences(\(prefsJSON));")
             updateSidebarVibrancy(open: Preferences.shared.sidebarOpen, width: Preferences.shared.sidebarWidth, animated: false)
             pushWorkspaceToWeb()
@@ -487,6 +563,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             if let path = payload["path"] as? String {
                 handleOpenInSplit(path: path)
             }
+
+        case "openTabInSplit":
+            if let tabId = payload["tabId"] as? String {
+                handleOpenTabInSplit(tabId: tabId)
+            }
+
+        case "swapSplitWithActive":
+            handleSwapSplitWithActive(payload)
 
         case "saveSplitDocument":
             handleSaveSplitDocument(payload)
@@ -1011,6 +1095,11 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             execEditorCommand("showToast", arg: "文件不存在")
             return
         }
+        // If this file is already open as a tab, reuse its live buffer (preserving unsaved edits!)
+        if let openTab = tabManager.tab(forFileURL: url) {
+            handleOpenTabInSplit(tabId: openTab.id)
+            return
+        }
         do {
             let doc = DocumentModel()
             let content = try doc.load(from: url)
@@ -1019,11 +1108,75 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
                 "baseDir": doc.baseDirectoryPath,
                 "title": doc.title,
                 "content": content,
-                "mode": "readonly"
+                "dirty": false,
+                "mode": "preview"
             ]
             callJS("window.JuiceApp && window.JuiceApp.openSecondaryDocument(\(jsonString(payload)));")
         } catch {
             showAlert(title: "无法在分屏中打开文件", message: error.localizedDescription)
+        }
+    }
+
+    private func handleOpenTabInSplit(tabId: String) {
+        guard let target = tabManager.tab(withID: tabId) else { return }
+        let sendTabPayload: (EditorTab) -> Void = { [weak self] tab in
+            guard let self else { return }
+            let payload: [String: Any] = [
+                "tabId": tab.id,
+                "path": tab.doc.fileURL?.path ?? NSNull(),
+                "baseDir": tab.doc.baseDirectoryPath,
+                "title": tab.doc.title,
+                "content": tab.doc.content,
+                "dirty": tab.doc.isDirty,
+                "mode": "preview"
+            ]
+            self.callJS("window.JuiceApp && window.JuiceApp.openSecondaryDocument(\(self.jsonString(payload)));")
+        }
+
+        if tabId == tabManager.activeTabID {
+            snapshotActiveTab { [weak self] in
+                guard let self else { return }
+                let other = self.tabManager.tabs.first(where: { $0.id != tabId })
+                if let neighbor = other {
+                    self.tabManager.selectTab(id: neighbor.id)
+                    self.pushActiveDocumentToWeb(restoreScroll: true)
+                    sendTabPayload(target)
+                } else {
+                    self.callJS("window.JuiceApp && window.JuiceApp.openSyncedSplit();")
+                }
+            }
+        } else {
+            sendTabPayload(target)
+        }
+    }
+
+    private func handleSwapSplitWithActive(_ payload: [String: Any]) {
+        guard let current = tabManager.activeTab else { return }
+        let rightTabId = payload["tabId"] as? String
+        let rightPath = payload["path"] as? String
+        snapshotActiveTab { [weak self] in
+            guard let self else { return }
+            let newRightPayload: [String: Any] = [
+                "tabId": current.id,
+                "path": current.doc.fileURL?.path ?? NSNull(),
+                "baseDir": current.doc.baseDirectoryPath,
+                "title": current.doc.title,
+                "content": current.doc.content,
+                "dirty": current.doc.isDirty,
+                "mode": "preview"
+            ]
+            if let rId = rightTabId, let rTab = self.tabManager.tab(withID: rId) {
+                if let content = payload["content"] as? String, (payload["dirty"] as? Bool) == true {
+                    rTab.doc.content = content
+                    rTab.doc.isDirty = true
+                }
+                self.tabManager.selectTab(id: rTab.id)
+                self.pushActiveDocumentToWeb(restoreScroll: true)
+                self.callJS("window.JuiceApp && window.JuiceApp.openSecondaryDocument(\(self.jsonString(newRightPayload)));")
+            } else if let rPath = rightPath, !rPath.isEmpty {
+                self.openFile(at: URL(fileURLWithPath: rPath))
+                self.callJS("window.JuiceApp && window.JuiceApp.openSecondaryDocument(\(self.jsonString(newRightPayload)));")
+            }
         }
     }
 
@@ -1043,9 +1196,23 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
     }
 
     private func handleSaveSplitDocument(_ payload: [String: Any]) {
-        guard let path = payload["path"] as? String,
-              let content = payload["content"] as? String else { return }
         let silent = (payload["silent"] as? Bool) ?? false
+        guard let content = payload["content"] as? String else { return }
+        if let tabId = payload["tabId"] as? String, let tab = tabManager.tab(withID: tabId) {
+            tab.doc.content = content
+            if let existingURL = tab.doc.fileURL {
+                if writeSplitDocument(path: existingURL.path, content: content, silent: silent) {
+                    tab.doc.isDirty = false
+                    pushTabsToWeb()
+                }
+            } else {
+                tab.doc.isDirty = true
+                pushTabsToWeb()
+                scheduleSessionSave()
+            }
+            return
+        }
+        guard let path = payload["path"] as? String else { return }
         writeSplitDocument(path: path, content: content, silent: silent)
     }
 
@@ -2246,7 +2413,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
     }
 
     func checkForUpdates(silentIfLatest: Bool = false, showModal: Bool = false) {
-        let currentVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.2.0"
+        let currentVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.3.0"
         guard let url = URL(string: "https://api.github.com/repos/cht-ux/JuiceMD/releases/latest") else { return }
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")

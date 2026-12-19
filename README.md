@@ -97,6 +97,17 @@ npm run dist:arm64  # 打包 Windows ARM64 Setup.exe 与 Portable.exe
 
 ## 更新日志
 
+### v2.3.0
+- **macOS 26+ 原生 Liquid Glass 液态玻璃适配**：
+  - 主窗口与独立设置窗口（`⌘,`）侧边栏升级为贴边原生 `NSGlassEffectView(style: .regular)`，移除预模糊的 `NSVisualEffectView` 底衬与外缩裂隙，红黄绿窗口按钮间距恢复自然。
+  - 新增 `glassTintColor(for:)` 随 6 套主题与实时预览同步柔和着色，避免高饱和壁纸色差干扰侧边栏文字阅读；macOS 14–25 自动回退为 `NSVisualEffectView`，Windows 保持 Mica / 纯色兼容。
+  - 主窗口采用全出血滚动画布与顶部悬浮胶囊标签栏/工具胶囊（`backdrop-filter` 高光描边），底部统一为整条磨砂玻璃状态栏以防正文截字；设置窗口顶/底栏统一磨砂并增加底部留白。
+- **浏览器式拖拽分屏交互升级**：
+  - 支持直接从标签栏或文件树拖拽标签/文件至编辑区左/右半区，实时显示半透明释放提示框并在右侧以可编辑预览模式打开（自动复用已有标签及未保存草稿）；新增左右窗格互换按钮（`⇄`），并修复双编辑器并发粘贴重复插图的问题。
+- **修复多文档切换误标「已修改」与 macOS 启动崩溃**：
+  - `TyporaEditor` 新增 `_originalMarkdown` 与 `_hasUserEdited` 脏状态追踪，未编辑文档切换/退出时原样保留换行与末尾空行，撤销回原文自动恢复干净状态，切页时清理延迟同步定时器，双端 `snapshotActiveTab()` 仅在确认编辑后标记 `isDirty`。
+  - 修复 macOS `WKWebView.loadFileURL` 携带查询参数抛出 `NSInvalidArgumentException` 导致启动无窗口的问题，改由 `WKUserScript` 在 `.atDocumentStart` 注入 `window.__JUICE_BOOT__` 启动参数（保留 Electron 查询参数回退）。
+
 ### v2.2.0
 - **原生混合外壳与系统级材质（Phase 1 去套壳化）**：
   - **100% 原生右键菜单**：文件树、标签页与编辑区（选区/链接/图片/空白画布）全面切换为 macOS 原生 `NSMenu`（配 SF Symbols 图标、原生词典查询与系统共享面板）及 Windows 原生 Electron `Menu.popup()`，彻底摆脱 HTML `<div>` 菜单边界限制。

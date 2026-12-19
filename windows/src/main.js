@@ -322,7 +322,7 @@ function rebuildAppMenu() {
 function showAboutDialog() {
     const parent = getActiveController()?.win;
     const archLabel = process.arch === 'arm64' ? 'Windows ARM64 原生版' : 'Windows x64 原生版';
-    const version = app.getVersion() || '2.2.0';
+    const version = app.getVersion() || '2.3.0';
     dialog.showMessageBox(parent || undefined, {
         type: 'info',
         title: '关于 JuiceMD',
@@ -607,7 +607,7 @@ class WindowController {
                 'window.JuiceApp ? window.JuiceApp.getTabSnapshot() : null'
             );
             if (this.tabManager.activeTabID === expectedID && dict && typeof dict === 'object') {
-                if (typeof dict.content === 'string') {
+                if (dict.dirty === true && typeof dict.content === 'string') {
                     const normNew = dict.content.replace(/\r\n/g, '\n');
                     const normOld = String(current.doc.content || '').replace(/\r\n/g, '\n');
                     if (normNew !== normOld) {
@@ -777,6 +777,12 @@ class WindowController {
                 break;
             case 'openInSplit':
                 if (payload.path) this.handleOpenInSplit(payload.path);
+                break;
+            case 'openTabInSplit':
+                if (payload.tabId) this.handleOpenTabInSplit(payload.tabId);
+                break;
+            case 'swapSplitWithActive':
+                this.handleSwapSplitWithActive(payload);
                 break;
             case 'saveSplitDocument':
                 this.handleSaveSplitDocument(payload);
@@ -1137,6 +1143,11 @@ class WindowController {
                 this.execEditorCommand('showToast', '文件不存在');
                 return;
             }
+            const existing = this.tabManager.tabForFilePath(filePath);
+            if (existing) {
+                this.handleOpenTabInSplit(existing.id);
+                return;
+            }
             const doc = new DocumentModel();
             const content = doc.load(filePath);
             this.callRenderer('openSecondaryDocument', {
@@ -1144,10 +1155,72 @@ class WindowController {
                 baseDir: doc.baseDirectoryPath,
                 title: doc.title,
                 content,
-                mode: 'readonly'
+                dirty: false,
+                mode: 'preview'
             });
         } catch (err) {
             dialog.showErrorBox('无法在分屏中打开文件', err.message || String(err));
+        }
+    }
+
+    async handleOpenTabInSplit(tabId) {
+        const target = this.tabManager.tabWithID(tabId);
+        if (!target) return;
+        const pushTab = (tab) => {
+            this.callRenderer('openSecondaryDocument', {
+                tabId: tab.id,
+                path: tab.doc.filePath || null,
+                baseDir: tab.doc.baseDirectoryPath,
+                title: tab.doc.title,
+                content: tab.doc.content,
+                dirty: tab.doc.isDirty,
+                mode: 'preview'
+            });
+        };
+        if (tabId === this.tabManager.activeTabID) {
+            await this.snapshotActiveTab();
+            const neighbor = this.tabManager.tabs.find(t => t.id !== tabId);
+            if (neighbor) {
+                this.tabManager.selectTab(neighbor.id);
+                this.pushActiveDocumentToWeb({ restoreScroll: true });
+                pushTab(target);
+            } else {
+                this.callRenderer('openSyncedSplit');
+            }
+        } else {
+            pushTab(target);
+        }
+    }
+
+    async handleSwapSplitWithActive(payload) {
+        const current = this.tabManager.activeTab;
+        if (!current) return;
+        await this.snapshotActiveTab();
+        const newRight = {
+            tabId: current.id,
+            path: current.doc.filePath || null,
+            baseDir: current.doc.baseDirectoryPath,
+            title: current.doc.title,
+            content: current.doc.content,
+            dirty: current.doc.isDirty,
+            mode: 'preview'
+        };
+        if (payload.tabId) {
+            const rTab = this.tabManager.tabWithID(payload.tabId);
+            if (rTab) {
+                if (typeof payload.content === 'string' && payload.dirty === true) {
+                    rTab.doc.content = payload.content;
+                    rTab.doc.isDirty = true;
+                }
+                this.tabManager.selectTab(rTab.id);
+                this.pushActiveDocumentToWeb({ restoreScroll: true });
+                this.callRenderer('openSecondaryDocument', newRight);
+                return;
+            }
+        }
+        if (payload.path) {
+            this.openFile(payload.path);
+            this.callRenderer('openSecondaryDocument', newRight);
         }
     }
 
@@ -1164,7 +1237,25 @@ class WindowController {
     }
 
     handleSaveSplitDocument(payload) {
-        if (!payload.path || typeof payload.content !== 'string') return;
+        if (typeof payload.content !== 'string') return;
+        if (payload.tabId) {
+            const tab = this.tabManager.tabWithID(payload.tabId);
+            if (tab) {
+                tab.doc.content = payload.content;
+                if (tab.doc.filePath) {
+                    if (this._writeSplitDocument(tab.doc.filePath, payload.content, Boolean(payload.silent))) {
+                        tab.doc.isDirty = false;
+                        this.pushTabsToWeb();
+                    }
+                } else {
+                    tab.doc.isDirty = true;
+                    this.pushTabsToWeb();
+                    this.scheduleSessionSave();
+                }
+                return;
+            }
+        }
+        if (!payload.path) return;
         this._writeSplitDocument(payload.path, payload.content, Boolean(payload.silent));
     }
 
@@ -2144,7 +2235,7 @@ class WindowController {
     }
 
     async checkForUpdates({ silentIfLatest = false, showModal = false } = {}) {
-        const currentVersion = app.getVersion() || '2.2.0';
+        const currentVersion = app.getVersion() || '2.3.0';
         const url = 'https://api.github.com/repos/cht-ux/JuiceMD/releases/latest';
         try {
             const resp = await fetch(url, {

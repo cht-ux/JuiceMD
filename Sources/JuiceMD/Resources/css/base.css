@@ -3864,20 +3864,66 @@ body.code-soft-wrap .md-fences pre code {
 /* ==================== Native Vibrancy / Mica Material ==================== */
 html.has-vibrancy,
 html.has-vibrancy body,
-html.has-vibrancy #app {
+html.has-vibrancy #app,
+html.has-vibrancy #main {
     background: transparent !important;
 }
 
 html.has-vibrancy #sidebar {
-    background: var(--sidebar-vibrancy-bg, var(--sidebar-bg));
+    background: var(--sidebar-vibrancy-bg, transparent);
 }
 
-html.has-vibrancy #main {
+html.has-vibrancy #titlebar.browser-tabbar {
+    background: var(--titlebar-vibrancy-bg, transparent);
+}
+
+html.has-vibrancy #editor-split-container,
+html.has-vibrancy .editor-pane {
     background: var(--bg-color);
 }
 
-html.platform-win.has-vibrancy #titlebar.browser-tabbar {
-    background: var(--sidebar-vibrancy-bg, var(--titlebar-bg));
+html.has-vibrancy #footer {
+    background: var(--footer-bg);
+}
+
+/* Browser-Style Drag-to-Split Drop Zone */
+.split-drop-zone {
+    position: absolute;
+    top: 10px;
+    bottom: 10px;
+    width: calc(48% - 14px);
+    border-radius: 12px;
+    border: 2px dashed var(--accent-color);
+    background: color-mix(in srgb, var(--accent-color) 14%, transparent);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    color: var(--accent-color);
+    font-size: 13.5px;
+    font-weight: 600;
+    pointer-events: none;
+    z-index: 40;
+    transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.split-drop-zone.side-right {
+    right: 10px;
+}
+
+.split-drop-zone.side-left {
+    left: 10px;
+}
+
+.split-drop-zone svg {
+    opacity: 0.9;
+}
+
+.tree-file.is-dragging {
+    opacity: 0.45;
 }
 
 /* ==================== Split View (Side-by-Side Panes) ==================== */
@@ -4183,4 +4229,418 @@ html.platform-win.settings-window .settings-win-header {
     justify-content: space-between;
     gap: 12px;
     padding: 7px 0;
+}
+
+/* ==================== macOS 26+ Native Liquid Glass Layout ==================== */
+html.has-liquid-glass #sidebar {
+    background: transparent !important;
+    border-right: none;
+    padding: 0 6px 8px;
+}
+
+html.has-liquid-glass body:not(.sidebar-open) #sidebar {
+    padding: 0;
+}
+
+html.has-liquid-glass .sidebar-drag-bar {
+    height: 42px;
+}
+
+html.has-liquid-glass .sidebar-tabs {
+    border-bottom: none;
+    margin: 0 8px 6px;
+    padding: 3px;
+    border-radius: 999px;
+    background: var(--glass-segment-bg);
+    box-shadow: inset 0 0.5px 1px rgba(0, 0, 0, 0.06);
+    gap: 2px;
+}
+
+html.has-liquid-glass .sidebar-tab {
+    border-bottom: none;
+    border-radius: 999px;
+    padding: 4px 8px 5px;
+    font-size: 12px;
+    transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+html.has-liquid-glass .sidebar-tab.is-active {
+    background: var(--glass-active-bg);
+    color: var(--text-color);
+    box-shadow: inset 0 0.5px 0 var(--glass-specular-top), 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+html.has-liquid-glass .sidebar-folder-bar {
+    padding: 6px 10px 6px 12px;
+}
+
+html.has-liquid-glass .sidebar-search-wrap {
+    margin: 2px 8px 8px;
+}
+
+html.has-liquid-glass #file-filter,
+html.has-liquid-glass #workspace-search-input {
+    border-radius: 999px;
+    background: var(--glass-input-bg);
+    border: 1px solid var(--glass-outer-ring);
+    box-shadow: inset 0 1px 0 var(--glass-specular-bottom);
+}
+
+html.has-liquid-glass #file-filter:focus,
+html.has-liquid-glass #workspace-search-input:focus {
+    border-color: var(--accent-color);
+    background: var(--glass-active-bg);
+}
+
+html.has-liquid-glass .sidebar-scroll {
+    padding: 2px 6px 14px;
+}
+
+html.has-liquid-glass .tree-row,
+html.has-liquid-glass .outline-item {
+    border-radius: 9px;
+}
+
+html.has-liquid-glass .tree-row.is-active,
+html.has-liquid-glass .outline-item.is-active {
+    background: var(--glass-row-active-bg);
+    color: var(--text-color);
+    box-shadow: inset 0 0.5px 0 var(--glass-specular-top), 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+html.has-liquid-glass .outline-item.is-active {
+    border-left-color: transparent;
+}
+
+html.has-liquid-glass .recent-section {
+    border-top-color: var(--glass-outer-ring);
+}
+
+html.has-liquid-glass .sidebar-cta {
+    border-radius: 999px;
+    background: var(--glass-input-bg);
+    border: 1px solid var(--glass-outer-ring);
+}
+
+html.has-liquid-glass #main {
+    position: relative;
+    overflow: hidden;
+    background: var(--bg-color) !important;
+}
+
+html.has-liquid-glass body.sidebar-open #main {
+    border-left: 1px solid var(--border-color);
+}
+
+/* Full-bleed document canvas scrolling under floating Liquid Glass top pills & frosted bottom bar */
+html.has-liquid-glass #editor-split-container {
+    position: absolute;
+    inset: 0;
+    background: var(--bg-color);
+}
+
+html.has-liquid-glass .typora-write {
+    padding-top: 66px;
+    padding-bottom: 52px;
+}
+
+html.has-liquid-glass .source-gutter {
+    padding-top: 66px;
+    padding-bottom: 52px;
+}
+
+html.has-liquid-glass .source-textarea {
+    padding-top: 66px;
+    padding-bottom: 52px;
+}
+
+/* Floating Liquid Glass Top Tab Bar & Right Toolbar Capsules */
+html.has-liquid-glass #titlebar.browser-tabbar {
+    position: absolute;
+    top: 10px;
+    left: 12px;
+    right: 12px;
+    height: 38px;
+    padding: 0;
+    align-items: center;
+    background: transparent !important;
+    border-bottom: none;
+    z-index: 30;
+    gap: 8px;
+    pointer-events: none;
+}
+
+html.has-liquid-glass .titlebar-left-spacer {
+    width: 0;
+    pointer-events: auto;
+}
+
+html.has-liquid-glass body:not(.sidebar-open) .titlebar-left-spacer {
+    width: 72px;
+}
+
+html.has-liquid-glass .tab-strip-shell {
+    pointer-events: auto;
+    flex: 0 1 auto;
+    height: 36px;
+    padding: 3px;
+    max-width: calc(100% - 166px);
+    align-items: center;
+    border-radius: 999px;
+    background: var(--glass-bg);
+    backdrop-filter: blur(18px) saturate(200%);
+    -webkit-backdrop-filter: blur(18px) saturate(200%);
+    border: 1px solid var(--glass-border);
+    box-shadow:
+        inset 0 1px 0.5px var(--glass-specular-top),
+        inset 0 -0.5px 0.5px var(--glass-specular-bottom),
+        0 0 0 0.5px var(--glass-outer-ring),
+        var(--glass-shadow);
+    gap: 2px;
+}
+
+html.has-liquid-glass body:not(.sidebar-open) .tab-strip-shell {
+    max-width: calc(100% - 246px);
+}
+
+html.has-liquid-glass .tab-strip {
+    align-items: center;
+    padding-right: 0;
+    gap: 2px;
+}
+
+html.has-liquid-glass .doc-tab {
+    height: 28px;
+    margin-bottom: 0;
+    border-radius: 999px;
+    border: none;
+    padding: 0 8px 0 11px;
+    color: var(--text-color);
+    opacity: 0.72;
+    transition: background 0.14s ease, opacity 0.14s ease, box-shadow 0.14s ease;
+}
+
+html.has-liquid-glass .doc-tab:hover:not(.is-active) {
+    opacity: 1;
+    background: var(--sidebar-hover);
+}
+
+html.has-liquid-glass .doc-tab.is-active {
+    height: 28px;
+    opacity: 1;
+    background: var(--glass-active-bg);
+    box-shadow: inset 0 0.5px 0 var(--glass-specular-top), 0 1px 3px rgba(0, 0, 0, 0.11);
+}
+
+html.has-liquid-glass .doc-tab:not(.is-active):not(:hover)::after {
+    top: 7px;
+    bottom: 7px;
+    right: -1.5px;
+    opacity: 0.45;
+}
+
+html.has-liquid-glass .tab-new-btn {
+    width: 28px;
+    height: 28px;
+    margin: 0 1px 0 2px;
+    border-radius: 999px;
+    color: var(--text-color);
+    opacity: 0.76;
+}
+
+html.has-liquid-glass .tab-new-btn:hover {
+    opacity: 1;
+    background: var(--sidebar-hover);
+}
+
+html.has-liquid-glass .tabbar-drag-filler {
+    pointer-events: auto;
+    min-width: 14px;
+}
+
+html.has-liquid-glass .titlebar-right {
+    pointer-events: auto;
+    height: 36px;
+    padding: 0 5px;
+    border-radius: 999px;
+    opacity: 1;
+    background: var(--glass-bg);
+    backdrop-filter: blur(18px) saturate(200%);
+    -webkit-backdrop-filter: blur(18px) saturate(200%);
+    border: 1px solid var(--glass-border);
+    box-shadow:
+        inset 0 1px 0.5px var(--glass-specular-top),
+        inset 0 -0.5px 0.5px var(--glass-specular-bottom),
+        0 0 0 0.5px var(--glass-outer-ring),
+        var(--glass-shadow);
+    gap: 2px;
+}
+
+html.has-liquid-glass .tb-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 999px;
+    color: var(--text-color);
+    opacity: 0.82;
+}
+
+html.has-liquid-glass .tb-btn:hover,
+html.has-liquid-glass .tb-btn.is-active {
+    opacity: 1;
+}
+
+/* Unified Frosted Glass Bottom Status Bar (prevents text peeking awkwardly between pills) */
+html.has-liquid-glass #footer {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    height: 30px;
+    padding: 0 12px;
+    background: var(--glass-footer-bg) !important;
+    backdrop-filter: blur(20px) saturate(160%);
+    -webkit-backdrop-filter: blur(20px) saturate(160%);
+    border-top: 1px solid var(--glass-outer-ring);
+    z-index: 30;
+    pointer-events: auto;
+}
+
+html.has-liquid-glass .footer-left,
+html.has-liquid-glass .footer-right {
+    color: var(--text-color);
+}
+
+html.has-liquid-glass .footer-btn,
+html.has-liquid-glass .footer-text-btn {
+    border-radius: 6px;
+    height: 22px;
+    color: var(--muted-color);
+}
+
+html.has-liquid-glass .footer-btn:hover,
+html.has-liquid-glass .footer-text-btn:hover,
+html.has-liquid-glass .footer-btn.is-active {
+    color: var(--text-color);
+}
+
+html.has-liquid-glass .status-toast:empty {
+    display: none;
+}
+
+/* Split View & Floating Bars Offset under Floating Capsules */
+html.has-liquid-glass #secondary-pane .split-pane-header {
+    margin: 56px 10px 0 8px;
+    border-radius: 999px;
+    border: 1px solid var(--glass-border);
+    background: var(--glass-bg);
+    backdrop-filter: blur(18px) saturate(200%);
+    -webkit-backdrop-filter: blur(18px) saturate(200%);
+    box-shadow:
+        inset 0 1px 0 var(--glass-specular-top),
+        0 0 0 0.5px var(--glass-outer-ring),
+        0 4px 14px rgba(0, 0, 0, 0.06);
+}
+
+html.has-liquid-glass #secondary-pane .typora-write {
+    padding-top: 22px;
+    padding-bottom: 52px;
+}
+
+html.has-liquid-glass #secondary-pane .source-gutter,
+html.has-liquid-glass #secondary-pane .source-textarea {
+    padding-top: 22px;
+    padding-bottom: 52px;
+}
+
+html.has-liquid-glass .editor-split-container.is-split .editor-pane.is-focused::after {
+    top: auto;
+    bottom: 0;
+}
+
+html.has-liquid-glass .split-drop-zone {
+    top: 58px;
+    bottom: 42px;
+    border-radius: 18px;
+}
+
+html.has-liquid-glass .find-bar {
+    top: 56px;
+    right: 12px;
+    border-radius: 16px;
+    background: var(--glass-popover-bg);
+    backdrop-filter: blur(24px) saturate(200%);
+    -webkit-backdrop-filter: blur(24px) saturate(200%);
+    border: 1px solid var(--glass-border);
+    box-shadow:
+        inset 0 1px 0 var(--glass-specular-top),
+        0 0 0 0.5px var(--glass-outer-ring),
+        var(--glass-shadow);
+}
+
+html.has-liquid-glass .popover {
+    border-radius: 16px;
+    background: var(--glass-popover-bg);
+    backdrop-filter: blur(26px) saturate(200%);
+    -webkit-backdrop-filter: blur(26px) saturate(200%);
+    border: 1px solid var(--glass-border);
+    box-shadow:
+        inset 0 1px 0 var(--glass-specular-top),
+        0 0 0 0.5px var(--glass-outer-ring),
+        var(--glass-shadow);
+}
+
+/* Standalone Settings Window Liquid Glass */
+html.has-liquid-glass.settings-window .settings-win-sidebar {
+    background: transparent !important;
+    border-right: none;
+    padding: 0 10px 14px;
+}
+
+html.has-liquid-glass.settings-window .settings-win-drag {
+    height: 54px;
+    padding-top: 28px;
+    padding-bottom: 8px;
+}
+
+html.has-liquid-glass.settings-window .settings-nav-btn {
+    border-radius: 9px;
+}
+
+html.has-liquid-glass.settings-window .settings-nav-btn.is-active {
+    background: var(--glass-row-active-bg);
+    color: var(--text-color);
+    box-shadow: inset 0 0.5px 0 var(--glass-specular-top), 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+html.has-liquid-glass.settings-window .settings-win-main {
+    position: relative;
+    border-left: 1px solid var(--border-color);
+}
+
+html.has-liquid-glass.settings-window .settings-win-header {
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 10;
+    background: var(--glass-footer-bg);
+    backdrop-filter: blur(20px) saturate(160%);
+    -webkit-backdrop-filter: blur(20px) saturate(160%);
+    border-bottom: 1px solid var(--glass-outer-ring);
+}
+
+html.has-liquid-glass.settings-window .settings-win-content {
+    padding: 62px 24px 72px;
+}
+
+html.has-liquid-glass.settings-window .settings-win-footer {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    z-index: 10;
+    background: var(--glass-footer-bg);
+    backdrop-filter: blur(20px) saturate(160%);
+    -webkit-backdrop-filter: blur(20px) saturate(160%);
+    border-top: 1px solid var(--glass-outer-ring);
 }
