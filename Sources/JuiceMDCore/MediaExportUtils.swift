@@ -225,4 +225,107 @@ public enum MediaExportUtils {
 
         return result as String
     }
+
+    public static func defaultUnsavedStagingDirectory() -> URL {
+        let fm = FileManager.default
+        let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return appSupport
+            .appendingPathComponent("JuiceMD", isDirectory: true)
+            .appendingPathComponent("unsaved-assets", isDirectory: true)
+    }
+
+    /// Saves a pasted image into the unsaved staging directory and returns its full path.
+    public static func saveStagedImageData(
+        _ data: Data,
+        ext: String,
+        stagedDir: URL? = nil
+    ) throws -> URL {
+        let dir = stagedDir ?? defaultUnsavedStagingDirectory()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let cleanExt = ext.lowercased().replacingOccurrences(of: "jpeg", with: "jpg")
+        let safeExt = cleanExt.isEmpty ? "png" : cleanExt
+        let df = DateFormatter()
+        df.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = df.string(from: Date())
+        let suffix = String(UUID().uuidString.prefix(4)).lowercased()
+        let baseName = "image-\(stamp)-\(suffix).\(safeExt)"
+        let unique = uniqueDestinationURL(in: dir, fileName: baseName)
+        try data.write(to: unique.url, options: .atomic)
+        return unique.url.standardizedFileURL
+    }
+
+    /// Copies any staged images referenced by Markdown into the saved document's asset directory,
+    /// rewrites their links to relative paths, and cleans up the moved staged files.
+    public static func relocateStagedImagesInMarkdown(
+        _ markdown: String,
+        stagedDir: URL,
+        destDocURL: URL,
+        action: String,
+        customFolder: String = "assets",
+        encodePath: Bool = false
+    ) -> String {
+        let pattern = #"(!\[[^\]]*\]\()(<[^>]+>|(?:[^()\n]|\([^()\n]*\))+?)((?:\s+"[^"]*")?\))"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
+            return markdown
+        }
+
+        let ns = markdown as NSString
+        let matches = regex.matches(in: markdown, options: [], range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return markdown }
+
+        let stdStaged = stagedDir.standardizedFileURL.path
+        let stagedPrefix = stdStaged.hasSuffix("/") ? stdStaged : stdStaged + "/"
+        let destBaseDir = destDocURL.deletingLastPathComponent().path
+        let destTitle = destDocURL.lastPathComponent
+        let effectiveAction = action == "relative" ? "copy_assets" : action
+
+        var relocatedMap: [String: String] = [:]
+        var stagedToDelete: [URL] = []
+        let mutable = NSMutableString(string: markdown)
+
+        for match in matches.reversed() {
+            let prefix = ns.substring(with: match.range(at: 1))
+            let rawToken = ns.substring(with: match.range(at: 2))
+            let suffix = ns.substring(with: match.range(at: 3))
+            let innerURL: String
+            if rawToken.hasPrefix("<") && rawToken.hasSuffix(">") {
+                innerURL = String(rawToken.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                innerURL = rawToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+
+            guard let resolvedURL = DocumentModel.resolveLocalAssetURL(src: innerURL, baseDir: "") else {
+                continue
+            }
+            let stdPath = resolvedURL.standardizedFileURL.path
+            guard stdPath.hasPrefix(stagedPrefix) else { continue }
+
+            let relPath: String
+            if let cached = relocatedMap[stdPath] {
+                relPath = cached
+            } else if let copied = try? copyOrReferenceImage(
+                sourceURL: resolvedURL,
+                docBaseDir: destBaseDir,
+                docTitle: destTitle,
+                action: effectiveAction,
+                customFolder: customFolder,
+                encodePath: encodePath
+            ) {
+                relocatedMap[stdPath] = copied
+                stagedToDelete.append(resolvedURL)
+                relPath = copied
+            } else {
+                continue
+            }
+
+            mutable.replaceCharacters(in: match.range, with: "\(prefix)\(relPath)\(suffix)")
+        }
+
+        for fileURL in stagedToDelete {
+            try? FileManager.default.removeItem(at: fileURL)
+        }
+
+        return mutable as String
+    }
 }

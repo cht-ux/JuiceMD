@@ -3089,11 +3089,33 @@
         },
 
         markSaved(payload) {
+            const prevPath = state.filePath;
+            const isSilent = Boolean(payload && payload.silent);
             if (payload && payload.path) state.filePath = payload.path;
             if (payload && payload.baseDir) state.baseDir = payload.baseDir;
             if (payload && payload.title) state.title = payload.title;
             setDirty(false);
-            showToast('已保存');
+            if (!isSilent) {
+                showToast('已保存');
+            }
+            if (!isSilent || prevPath !== state.filePath) {
+                renderFileTree();
+            }
+        },
+
+        updateDocumentMeta(payload) {
+            if (!payload) return;
+            if (payload.path) state.filePath = payload.path;
+            if (payload.baseDir !== undefined) state.baseDir = payload.baseDir;
+            if (payload.title) state.title = payload.title;
+            if (payload.tabId) {
+                const tab = state.openTabs.find(t => t.id === payload.tabId);
+                if (tab) {
+                    if (payload.path) tab.path = payload.path;
+                    if (payload.title) tab.title = payload.title;
+                }
+            }
+            renderTabBar();
             renderFileTree();
         },
 

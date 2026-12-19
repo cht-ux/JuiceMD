@@ -18,13 +18,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
     private var pdfExportCompletion: ((Bool) -> Void)?
 
     static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "tiff", "avif", "heic"]
+    static let blockedExecutableExtensions: Set<String> = [
+        "app", "exe", "bat", "cmd", "msi", "vbs", "vbe", "js", "jse", "wsf", "wsh",
+        "ps1", "scr", "com", "hta", "sh", "command", "tool", "pkg", "dmg", "cpl"
+    ]
+    static let preferencesDidChangeNotification = Notification.Name("JuiceMDPreferencesDidChange")
+    static var unifiedSessionSaver: (() -> Void)?
 
     private var activeTab: EditorTab {
         if let current = tabManager.activeTab { return current }
         return tabManager.newUntitledTab()
     }
 
-    init(initialFileURL: URL? = nil, initialFolderURL: URL? = nil) {
+    init(initialFileURL: URL? = nil, initialFolderURL: URL? = nil, allowSessionRestore: Bool = true) {
         let frame = NSRect(x: 0, y: 0, width: 1200, height: 790)
         let style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
         let window = NSWindow(contentRect: frame, styleMask: style, backing: .buffered, defer: false)
@@ -38,6 +44,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
 
         super.init(window: window)
         window.delegate = self
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handlePreferencesChangedNotification(_:)),
+            name: Self.preferencesDidChangeNotification,
+            object: nil
+        )
 
         setupWebView()
         let effectiveTheme = Preferences.shared.effectiveTheme(systemIsDark: AppDelegate.isSystemDarkMode)
@@ -55,14 +67,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         if initialFolderURL != nil {
             loadWelcomeOrEmpty()
         } else if let file = initialFileURL {
-            if Preferences.shared.startupBehavior == "restore" {
+            if allowSessionRestore && Preferences.shared.startupBehavior == "restore" {
                 restoreSessionOrFallback(additionalFileURL: file)
             } else {
                 openFile(at: file)
             }
         } else {
             switch Preferences.shared.startupBehavior {
-            case "restore":
+            case "restore" where allowSessionRestore:
                 restoreSessionOrFallback(additionalFileURL: nil)
             case "blank":
                 let action: () -> Void = { [weak self] in
@@ -140,15 +152,48 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         return str
     }
 
+    @objc private func handlePreferencesChangedNotification(_ note: Notification) {
+        if (note.object as? MainWindowController) === self { return }
+        applySettingsFromSharedPreferences()
+    }
+
+    private func applySettingsFromSharedPreferences() {
+        let prefs = Preferences.shared
+        let resolved = prefs.effectiveTheme(systemIsDark: AppDelegate.isSystemDarkMode)
+        applyWindowAppearance(for: resolved)
+        pushSettingsToWeb()
+        callJS("window.JuiceApp && window.JuiceApp.applyPreferences(\(jsonString(prefs.toDictionary())));")
+    }
+
+    func buildSessionSnapshot() -> SessionSnapshot {
+        SessionStore.buildSnapshot(from: tabManager, discardedUntitledIDs: discardedUntitledIDs)
+    }
+
+    func snapshotActiveTabForTermination(completion: @escaping () -> Void) {
+        snapshotActiveTab(completion: completion)
+    }
+
     private func snapshotActiveTab(completion: @escaping () -> Void) {
         guard isWebReady, let current = tabManager.activeTab else {
             completion()
             return
         }
-        webView.evaluateJavaScript("window.JuiceApp ? window.JuiceApp.getTabSnapshot() : null") { result, _ in
-            if let dict = result as? [String: Any] {
+        let expectedID = current.id
+        webView.evaluateJavaScript("window.JuiceApp ? window.JuiceApp.getTabSnapshot() : null") { [weak self] result, _ in
+            guard let self else {
+                completion()
+                return
+            }
+            if self.tabManager.activeTabID == expectedID, let dict = result as? [String: Any] {
                 if let text = dict["content"] as? String {
-                    current.doc.content = text
+                    let normNew = text.replacingOccurrences(of: "\r\n", with: "\n")
+                    let normOld = current.doc.content.replacingOccurrences(of: "\r\n", with: "\n")
+                    if normNew != normOld {
+                        current.doc.content = text
+                        if !current.doc.isDirty && !current.isWelcomePlaceholder {
+                            current.doc.isDirty = true
+                        }
+                    }
                 }
                 if let scroll = dict["scrollTop"] as? Double {
                     current.scrollTop = scroll
@@ -732,17 +777,19 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
 
     func saveDocument(forceSaveAs: Bool = false, targetTab: EditorTab? = nil, completion: ((Bool) -> Void)? = nil) {
         let tab = targetTab ?? activeTab
-        let isActive = (tab.id == tabManager.activeTabID)
+        let expectedID = tab.id
+        let isActive = (expectedID == tabManager.activeTabID)
 
-        let proceedWithText: (String) -> Void = { [weak self] currentText in
+        let proceedWithText: (String) -> Void = { [weak self] rawText in
             guard let self else { return }
+            var currentText = rawText
             tab.doc.content = currentText
 
             if !forceSaveAs, let existingURL = tab.doc.fileURL {
                 do {
                     _ = try tab.doc.save(content: currentText, to: existingURL, lineEnding: Preferences.shared.lineEnding)
                     tab.isWelcomePlaceholder = false
-                    self.notifySaved(tab: tab, url: existingURL)
+                    self.notifySaved(tab: tab, url: existingURL, silent: false)
                     completion?(true)
                 } catch {
                     self.showAlert(title: "保存失败", message: error.localizedDescription)
@@ -766,6 +813,16 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
                     completion?(false)
                     return
                 }
+                let relocated = MediaExportUtils.relocateStagedImagesInMarkdown(
+                    currentText,
+                    stagedDir: MediaExportUtils.defaultUnsavedStagingDirectory(),
+                    destDocURL: dest,
+                    action: Preferences.shared.imageInsertAction,
+                    customFolder: Preferences.shared.imageCustomFolder,
+                    encodePath: Preferences.shared.encodeImagePath
+                )
+                let didRelocate = (relocated != currentText)
+                currentText = relocated
                 do {
                     _ = try tab.doc.save(content: currentText, to: dest, lineEnding: Preferences.shared.lineEnding)
                     tab.isWelcomePlaceholder = false
@@ -774,7 +831,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
                     tab.doc.startWatching { [weak self] in
                         self?.handleExternalFileChange(forTabID: tabID)
                     }
-                    self.notifySaved(tab: tab, url: dest)
+                    self.notifySaved(tab: tab, url: dest, silent: false)
+                    if didRelocate && tab.id == self.tabManager.activeTabID {
+                        self.pushActiveDocumentToWeb(restoreScroll: true)
+                    }
                     self.pushWorkspaceToWeb()
                     completion?(true)
                 } catch {
@@ -785,8 +845,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         }
 
         if isActive && isWebReady {
-            webView.evaluateJavaScript("window.JuiceApp ? window.JuiceApp.getContent() : ''") { result, _ in
-                let text = (result as? String) ?? tab.doc.content
+            webView.evaluateJavaScript("window.JuiceApp ? window.JuiceApp.getContent() : ''") { [weak self] result, _ in
+                guard let self else {
+                    completion?(false)
+                    return
+                }
+                let text = (self.tabManager.activeTabID == expectedID ? (result as? String) : nil) ?? tab.doc.content
                 proceedWithText(text)
             }
         } else {
@@ -794,14 +858,15 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         }
     }
 
-    private func notifySaved(tab: EditorTab, url: URL) {
+    private func notifySaved(tab: EditorTab, url: URL, silent: Bool = false) {
         if tab.id == tabManager.activeTabID {
             window?.title = url.lastPathComponent
             let payload: [String: Any] = [
                 "tabId": tab.id,
                 "path": url.path,
                 "baseDir": url.deletingLastPathComponent().path,
-                "title": url.lastPathComponent
+                "title": url.lastPathComponent,
+                "silent": silent
             ]
             callJS("window.JuiceApp && window.JuiceApp.markSaved(\(jsonString(payload)));")
         }
@@ -986,18 +1051,33 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
     private func promptRenameItem(at url: URL) {
         promptInput(title: "重命名", message: "输入新的名称：", defaultValue: url.lastPathComponent) { [weak self] newName in
             guard let self else { return }
-            do {
-                let renamed = try WorkspaceModel.renameItem(at: url, newName: newName)
-                if let existingTab = self.tabManager.tab(forFileURL: url) {
-                    _ = try? existingTab.doc.load(from: renamed)
-                    self.pushTabsToWeb()
-                    if existingTab.id == self.tabManager.activeTabID {
-                        self.pushActiveDocumentToWeb(restoreScroll: true)
+            self.snapshotActiveTab { [weak self] in
+                guard let self else { return }
+                do {
+                    let renamed = try WorkspaceModel.renameItem(at: url, newName: newName)
+                    let affected = self.tabManager.remapPaths(from: url, to: renamed)
+                    for tab in affected {
+                        let tabID = tab.id
+                        tab.doc.startWatching { [weak self] in
+                            self?.handleExternalFileChange(forTabID: tabID)
+                        }
+                        if tab.id == self.tabManager.activeTabID, let newURL = tab.doc.fileURL {
+                            self.window?.title = newURL.lastPathComponent
+                            let meta: [String: Any] = [
+                                "tabId": tab.id,
+                                "path": newURL.path,
+                                "baseDir": newURL.deletingLastPathComponent().path,
+                                "title": newURL.lastPathComponent
+                            ]
+                            self.callJS("window.JuiceApp && window.JuiceApp.updateDocumentMeta(\(self.jsonString(meta)));")
+                        }
                     }
+                    self.pushTabsToWeb()
+                    self.pushWorkspaceToWeb()
+                    self.scheduleSessionSave()
+                } catch {
+                    self.showAlert(title: "重命名失败", message: error.localizedDescription)
                 }
-                self.pushWorkspaceToWeb()
-            } catch {
-                self.showAlert(title: "重命名失败", message: error.localizedDescription)
             }
         }
     }
@@ -1049,6 +1129,8 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
                     return
                 }
                 openFile(at: local, anchor: anchorPart)
+            } else if Self.blockedExecutableExtensions.contains(local.pathExtension.lowercased()) {
+                execEditorCommand("showToast", arg: "出于安全限制，已阻止直接运行本地可执行程序")
             } else {
                 NSWorkspace.shared.open(local)
             }
@@ -1072,9 +1154,14 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             if WorkspaceModel.markdownExtensions.contains(ext) {
                 openFile(at: url)
             } else if Self.imageExtensions.contains(ext) {
-                let baseDir = activeTab.doc.baseDirectoryPath.isEmpty
-                    ? (workspace.rootURL?.path ?? "")
-                    : activeTab.doc.baseDirectoryPath
+                guard activeTab.doc.fileURL != nil else {
+                    execEditorCommand("insertImage", arg: [
+                        "alt": url.deletingPathExtension().lastPathComponent,
+                        "src": MediaExportUtils.formatAssetPath(url.path, encodePath: Preferences.shared.encodeImagePath)
+                    ])
+                    continue
+                }
+                let baseDir = activeTab.doc.baseDirectoryPath
                 do {
                     let relativePath = try MediaExportUtils.copyOrReferenceImage(
                         sourceURL: url,
@@ -1332,6 +1419,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         }
         pushSettingsToWeb()
         callJS("window.JuiceApp && window.JuiceApp.applyPreferences(\(jsonString(prefs.toDictionary())));")
+        NotificationCenter.default.post(name: Self.preferencesDidChangeNotification, object: self)
         execEditorCommand("showToast", arg: "设置已保存")
     }
 
@@ -1618,8 +1706,12 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             sessionStore.clear()
             return
         }
-        let snapshot = SessionStore.buildSnapshot(from: tabManager, discardedUntitledIDs: discardedUntitledIDs)
-        sessionStore.save(snapshot)
+        if let saver = Self.unifiedSessionSaver {
+            saver()
+        } else {
+            let snapshot = buildSessionSnapshot()
+            sessionStore.save(snapshot)
+        }
     }
 
     private func restoreSessionOrFallback(additionalFileURL: URL?) {
@@ -1692,7 +1784,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
         if isWebReady { action() } else { pendingLoads.append(action) }
     }
 
-    // MARK: - Auto Save (v2.0)
+    // MARK: - Auto Save (v2.0 / hardened v2.1)
     func scheduleAutoSaveIfNeeded() {
         autoSaveWorkItem?.cancel()
         guard Preferences.shared.autoSave,
@@ -1709,18 +1801,36 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
     func flushAutoSaveNow() {
         autoSaveWorkItem?.cancel()
         autoSaveWorkItem = nil
-        guard Preferences.shared.autoSave,
-              let current = tabManager.activeTab,
+        guard Preferences.shared.autoSave else { return }
+
+        // Save any dirty non-active file-backed tabs immediately
+        let activeID = tabManager.activeTabID
+        for tab in tabManager.tabs where tab.id != activeID && tab.doc.isDirty {
+            if let existingURL = tab.doc.fileURL {
+                if (try? tab.doc.save(content: tab.doc.content, to: existingURL, lineEnding: Preferences.shared.lineEnding)) != nil {
+                    notifySaved(tab: tab, url: existingURL, silent: true)
+                }
+            }
+        }
+
+        guard let current = tabManager.activeTab,
               current.doc.isDirty,
               let existingURL = current.doc.fileURL else { return }
+        let expectedID = current.id
 
         if isWebReady {
             webView.evaluateJavaScript("window.JuiceApp ? window.JuiceApp.getContent() : ''") { [weak self] res, _ in
-                guard let self, let text = res as? String else { return }
-                current.doc.content = text
-                if (try? current.doc.save(content: text, to: existingURL, lineEnding: Preferences.shared.lineEnding)) != nil {
-                    self.notifySaved(tab: current, url: existingURL)
+                guard let self else { return }
+                if self.tabManager.activeTabID == expectedID, let text = res as? String {
+                    current.doc.content = text
                 }
+                if (try? current.doc.save(content: current.doc.content, to: existingURL, lineEnding: Preferences.shared.lineEnding)) != nil {
+                    self.notifySaved(tab: current, url: existingURL, silent: true)
+                }
+            }
+        } else {
+            if (try? current.doc.save(content: current.doc.content, to: existingURL, lineEnding: Preferences.shared.lineEnding)) != nil {
+                notifySaved(tab: current, url: existingURL, silent: true)
             }
         }
     }
@@ -1733,13 +1843,18 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             return
         }
         let ext = (payload["ext"] as? String) ?? "png"
-        let baseDir = activeTab.doc.baseDirectoryPath.isEmpty
-            ? (workspace.rootURL?.path ?? "")
-            : activeTab.doc.baseDirectoryPath
-        guard !baseDir.isEmpty else {
-            execEditorCommand("showToast", arg: "请先保存文档或打开文件夹以存放粘贴的图片")
+        if activeTab.doc.fileURL == nil {
+            do {
+                let stagedURL = try MediaExportUtils.saveStagedImageData(data, ext: ext)
+                let pathStr = MediaExportUtils.formatAssetPath(stagedURL.path, encodePath: Preferences.shared.encodeImagePath)
+                execEditorCommand("insertImage", arg: ["alt": "image", "src": pathStr])
+                execEditorCommand("showToast", arg: "已暂存粘贴图片，首次保存文档时将自动归档至文档目录")
+            } catch {
+                showAlert(title: "暂存粘贴图片失败", message: error.localizedDescription)
+            }
             return
         }
+        let baseDir = activeTab.doc.baseDirectoryPath
         let action = Preferences.shared.imageInsertAction == "relative"
             ? "copy_assets"
             : Preferences.shared.imageInsertAction
@@ -1801,6 +1916,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
                 MenuBuilder.updateThemeCheckmarks(activeTheme: resolved, followSystem: Preferences.shared.followSystemAppearance)
                 self.pushSettingsToWeb()
                 self.callJS("window.JuiceApp && window.JuiceApp.applyPreferences(\(self.jsonString(Preferences.shared.toDictionary())));")
+                NotificationCenter.default.post(name: Self.preferencesDidChangeNotification, object: self)
                 self.execEditorCommand("showToast", arg: "配置已导入并生效")
             } catch {
                 self.showAlert(title: "导入配置失败", message: error.localizedDescription)
@@ -1832,12 +1948,13 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             MenuBuilder.updateThemeCheckmarks(activeTheme: resolved, followSystem: Preferences.shared.followSystemAppearance)
             self.pushSettingsToWeb()
             self.callJS("window.JuiceApp && window.JuiceApp.applyPreferences(\(self.jsonString(Preferences.shared.toDictionary())));")
+            NotificationCenter.default.post(name: Self.preferencesDidChangeNotification, object: self)
             self.execEditorCommand("showToast", arg: "已恢复默认设置（API Key 已保留）")
         }
     }
 
     func checkForUpdates(silentIfLatest: Bool = false, showModal: Bool = false) {
-        let currentVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.0.0"
+        let currentVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.1.0"
         guard let url = URL(string: "https://api.github.com/repos/cht-ux/JuiceMD/releases/latest") else { return }
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")

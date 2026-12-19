@@ -19,10 +19,38 @@
             .replace(/\s+/g, '-') || 'section';
     }
 
+    function decodeHtmlEntitiesForUrlCheck(str) {
+        return String(str || '')
+            .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => {
+                const cp = parseInt(hex, 16);
+                return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+            })
+            .replace(/&#(\d+);?/g, (_, dec) => {
+                const cp = parseInt(dec, 10);
+                return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : '';
+            })
+            .replace(/&colon;/gi, ':')
+            .replace(/&tab;/gi, '\t')
+            .replace(/&newline;/gi, '\n')
+            .replace(/&amp;/gi, '&');
+    }
+
     function isSafeUrl(url) {
-        const trimmed = (url || '').trim();
+        const trimmed = String(url || '').trim();
         if (!trimmed) return false;
-        if (/^(javascript|vbscript|data:text\/html):/i.test(trimmed)) return false;
+        const decoded = decodeHtmlEntitiesForUrlCheck(trimmed).replace(/[\u0000-\u0020]+/g, '');
+        if (!decoded) return false;
+        const schemeMatch = decoded.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
+        if (schemeMatch) {
+            const scheme = schemeMatch[1].toLowerCase();
+            if (scheme === 'http' || scheme === 'https' || scheme === 'mailto' || scheme === 'juicemd-local') {
+                return true;
+            }
+            if (scheme === 'data') {
+                return /^data:image\/(?:png|jpe?g|gif|webp|bmp|ico|avif);base64,[a-z0-9+/=]+$/i.test(decoded);
+            }
+            return false;
+        }
         return true;
     }
 
@@ -424,20 +452,86 @@
         return safeParts.join(';');
     }
 
+    const ALLOWED_HTML_TAGS = new Set([
+        'div', 'p', 'span', 'br', 'hr', 'details', 'summary', 'blockquote', 'center',
+        'figure', 'figcaption', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td',
+        'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'b', 'strong', 'i', 'em', 'u', 's', 'del',
+        'ins', 'mark', 'kbd', 'sup', 'sub', 'small', 'abbr', 'code', 'pre', 'font',
+        'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'a', 'img'
+    ]);
+    const VOID_HTML_TAGS = new Set(['br', 'hr', 'img']);
+    const GLOBAL_HTML_ATTRS = new Set(['id', 'title', 'align', 'dir', 'lang', 'style']);
+    const TAG_HTML_ATTRS = {
+        a: new Set(['href', 'name']),
+        img: new Set(['src', 'alt', 'width', 'height', 'loading']),
+        font: new Set(['color', 'size', 'face']),
+        td: new Set(['colspan', 'rowspan', 'valign', 'width']),
+        th: new Set(['colspan', 'rowspan', 'valign', 'width']),
+        ol: new Set(['start', 'type']),
+        details: new Set(['open'])
+    };
+
     function sanitizeInlineHtml(html, ctx) {
-        // Allow only safe, common Markdown HTML tags and whitelisted inline CSS properties
-        return html
-            .replace(/<script[\s\S]*?<\/script>/gi, '')
-            .replace(/<style[\s\S]*?<\/style>/gi, '')
-            .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-            .replace(/\bstyle\s*=\s*"([^"]*)"/gi, (_, st) => {
-                const clean = sanitizeStyleValue(st);
-                return clean ? `style="${escapeHtml(clean)}"` : '';
-            })
-            .replace(/(<img\b[^>]*\bsrc=)(["'])([^"']+)\2/gi, (full, pre, q, src) => {
-                const resolved = ctx && ctx.resolveAssetUrl ? ctx.resolveAssetUrl(src) : src;
-                return pre + q + escapeHtml(resolved) + q;
-            });
+        if (!html) return '';
+        let cleaned = String(html)
+            .replace(/<!--[\s\S]*?-->/g, '')
+            .replace(/<(script|style|iframe|object|embed|applet|svg|math|form|base|meta|link|template)\b[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+            .replace(/<(embed|base|meta|link|input|button|textarea|select)\b[^>]*\/?>/gi, '');
+
+        return cleaned.replace(/<(\/?)([a-zA-Z][a-zA-Z0-9:-]*)([\s\S]*?)>/g, (full, slash, rawTag, attrText) => {
+            const tag = rawTag.toLowerCase();
+            if (!ALLOWED_HTML_TAGS.has(tag)) {
+                return escapeHtml(full);
+            }
+            if (slash) {
+                return VOID_HTML_TAGS.has(tag) ? '' : `</${tag}>`;
+            }
+
+            const allowedForTag = TAG_HTML_ATTRS[tag];
+            const outAttrs = [];
+            const attrRe = /([a-zA-Z_:][\w:.-]*)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+            let m;
+            let hasHref = false;
+            while ((m = attrRe.exec(attrText)) !== null) {
+                const name = m[1].toLowerCase();
+                if (name.startsWith('on')) continue;
+                const rawVal = m[2] !== undefined ? m[2] : (m[3] !== undefined ? m[3] : (m[4] !== undefined ? m[4] : ''));
+                const isAllowed = GLOBAL_HTML_ATTRS.has(name) || (allowedForTag && allowedForTag.has(name));
+                if (!isAllowed) continue;
+
+                if (name === 'style') {
+                    const safeStyle = sanitizeStyleValue(rawVal);
+                    if (safeStyle) outAttrs.push(`style="${escapeHtml(safeStyle)}"`);
+                } else if (tag === 'a' && name === 'href') {
+                    if (isSafeUrl(rawVal)) {
+                        hasHref = true;
+                        outAttrs.push(`class="md-link" data-href="${escapeHtml(rawVal)}" href="${escapeHtml(rawVal)}"`);
+                    }
+                } else if (tag === 'img' && name === 'src') {
+                    if (isSafeUrl(rawVal)) {
+                        const resolved = ctx && ctx.resolveAssetUrl ? ctx.resolveAssetUrl(rawVal) : rawVal;
+                        outAttrs.push(`src="${escapeHtml(resolved)}"`);
+                    }
+                } else if (tag === 'font') {
+                    if (/^[#a-zA-Z0-9\u4e00-\u9fff\s,._+-]+$/.test(rawVal)) {
+                        outAttrs.push(`${name}="${escapeHtml(rawVal)}"`);
+                    }
+                } else if (name === 'open' && tag === 'details') {
+                    outAttrs.push('open');
+                } else if (name === 'colspan' || name === 'rowspan' || name === 'start') {
+                    if (/^-?\d+$/.test(rawVal)) outAttrs.push(`${name}="${escapeHtml(rawVal)}"`);
+                } else if (name === 'width' || name === 'height') {
+                    if (/^\d+(?:%|px)?$/i.test(rawVal)) outAttrs.push(`${name}="${escapeHtml(rawVal)}"`);
+                } else {
+                    outAttrs.push(`${name}="${escapeHtml(rawVal)}"`);
+                }
+            }
+
+            if (tag === 'a' && !hasHref) {
+                return outAttrs.length ? `<a ${outAttrs.join(' ')}>` : '<a>';
+            }
+            return outAttrs.length ? `<${tag} ${outAttrs.join(' ')}>` : `<${tag}>`;
+        });
     }
 
     function renderInline(text, ctx) {
@@ -465,22 +559,8 @@
             return hold(rendered);
         });
 
-        // 4. Safe inline HTML tags (<kbd>, <br>, <u>, <mark>, <sup>, <sub>, <span style="...">, <font ...>, <img ...>, <a ...>)
-        s = s.replace(/<(?:br\s*\/?|\/?(?:kbd|u|mark|sup|sub|del|ins|small|abbr|a(?:\s+[^>]+)?|span(?:\s+style="[^"]*")?|font(?:\s+[^>]+)?)|img\s+[^>]+)\s*>/gi, (tag) => {
-            if (/^<a\b/i.test(tag)) {
-                const hrefMatch = tag.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
-                if (hrefMatch) {
-                    const rawHref = hrefMatch[1] || hrefMatch[2] || hrefMatch[3] || '';
-                    if (!isSafeUrl(rawHref)) {
-                        return hold('<a>');
-                    }
-                    const cleaned = sanitizeInlineHtml(tag, ctx);
-                    if (!/\bclass=/i.test(cleaned)) {
-                        return hold(cleaned.replace(/^<a\b/i, `<a class="md-link" data-href="${escapeHtml(rawHref)}"`));
-                    }
-                    return hold(cleaned.replace(/^<a\b/i, `<a data-href="${escapeHtml(rawHref)}"`));
-                }
-            }
+        // 4. Safe inline HTML tags (<kbd>, <br>, <u>, <mark>, <sup>, <sub>, <span ...>, <font ...>, <img ...>, <a ...>)
+        s = s.replace(/<(?:br\s*\/?|\/?(?:kbd|u|mark|sup|sub|del|ins|small|abbr|a(?:\s+[^>]+)?|span(?:\s+[^>]+)?|font(?:\s+[^>]+)?)|img\s+[^>]+)\s*>/gi, (tag) => {
             return hold(sanitizeInlineHtml(tag, ctx));
         });
 

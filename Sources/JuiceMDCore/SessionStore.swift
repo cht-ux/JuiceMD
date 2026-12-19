@@ -108,4 +108,51 @@ public final class SessionStore {
 
         return SessionSnapshot(version: 1, activeIndex: activeIdx, tabs: entries)
     }
+
+    /// Merges session snapshots from multiple windows, deduplicating file-backed tabs (preferring dirty buffers)
+    /// while preserving all untitled drafts.
+    public static func mergeSnapshots(_ snapshots: [SessionSnapshot], preferredSnapshotIndex: Int = 0) -> SessionSnapshot {
+        var merged: [SessionTabEntry] = []
+        var indexByPath: [String: Int] = [:]
+        var preferredActivePath: String?
+        var preferredActiveUntitledOffset: Int?
+
+        let safePref = snapshots.indices.contains(preferredSnapshotIndex) ? preferredSnapshotIndex : 0
+
+        for (snapIdx, snap) in snapshots.enumerated() {
+            let safeActive = snap.tabs.indices.contains(snap.activeIndex) ? snap.activeIndex : -1
+            for (tabIdx, entry) in snap.tabs.enumerated() {
+                if let p = entry.path, !p.isEmpty {
+                    let stdKey = URL(fileURLWithPath: p).standardizedFileURL.path
+                    if let existingIdx = indexByPath[stdKey] {
+                        if entry.dirty && !merged[existingIdx].dirty {
+                            merged[existingIdx] = entry
+                        }
+                    } else {
+                        indexByPath[stdKey] = merged.count
+                        merged.append(entry)
+                    }
+                    if snapIdx == safePref && tabIdx == safeActive {
+                        preferredActivePath = stdKey
+                    }
+                } else {
+                    if snapIdx == safePref && tabIdx == safeActive {
+                        preferredActiveUntitledOffset = merged.count
+                    }
+                    merged.append(entry)
+                }
+            }
+        }
+
+        var activeIdx = 0
+        if let p = preferredActivePath, let found = indexByPath[p] {
+            activeIdx = found
+        } else if let idx = preferredActiveUntitledOffset, merged.indices.contains(idx) {
+            activeIdx = idx
+        } else if !merged.isEmpty {
+            activeIdx = 0
+        }
+
+        return SessionSnapshot(version: 1, activeIndex: activeIdx, tabs: merged)
+    }
 }

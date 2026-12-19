@@ -41,6 +41,7 @@ function makeFrontendVM() {
         'math-renderer.js',
         'mermaid-renderer.js',
         'markdown-parser.js',
+        'typora-editor.js',
         'selection-toolbar.js'
     ]) {
         const src = fs.readFileSync(path.join(jsDir, file), 'utf8');
@@ -508,4 +509,135 @@ test('v2.0.0 line endings, default extension, MediaExportUtils, portable Prefere
         assert.ok(json.includes('快捷键一览'));
         assert.ok(json.includes('检查更新...'));
     });
+});
+
+test('v2.1.0 bugfix regressions: auto-pair, XSS allowlist, rename remap, watcher survival, staging & session merge', async () => {
+    const ctx = makeFrontendVM();
+
+    // 1. Auto-pair Markdown state machine
+    const tick1 = vm.runInContext('TyporaEditor.computeAutoPairEdit({ value: "", selectionStart: 0, selectionEnd: 0, key: "`" })', ctx);
+    assert.equal(tick1.value, '``');
+    assert.equal(tick1.selectionStart, 1);
+
+    const tick2 = vm.runInContext('TyporaEditor.computeAutoPairEdit({ value: "``", selectionStart: 1, selectionEnd: 1, key: "`" })', ctx);
+    assert.equal(tick2.value, '``');
+    assert.equal(tick2.selectionStart, 2);
+
+    const tick3 = vm.runInContext('TyporaEditor.computeAutoPairEdit({ value: "``", selectionStart: 2, selectionEnd: 2, key: "`" })', ctx);
+    assert.equal(tick3, null);
+
+    const star1 = vm.runInContext('TyporaEditor.computeAutoPairEdit({ value: "", selectionStart: 0, selectionEnd: 0, key: "*" })', ctx);
+    assert.equal(star1, null);
+
+    const star2 = vm.runInContext('TyporaEditor.computeAutoPairEdit({ value: "*", selectionStart: 1, selectionEnd: 1, key: "*" })', ctx);
+    assert.equal(star2.value, '****');
+    assert.equal(star2.selectionStart, 2);
+
+    const starSkip = vm.runInContext('TyporaEditor.computeAutoPairEdit({ value: "**bold**", selectionStart: 6, selectionEnd: 6, key: "*" })', ctx);
+    assert.equal(starSkip.selectionStart, 7);
+
+    // 2. Strict HTML & URL allowlist sanitizer
+    ctx.XSS_MD = [
+        '<div>',
+        '<img/src=x/onerror=alert(1)>',
+        '<iframe srcdoc="<script>alert(1)</script>"></iframe>',
+        '<svg onload=alert(1)><circle/></svg>',
+        '<a href="javascript&#58;alert(1)">bad</a>',
+        "<span style='background:url(javascript:1);color:#e5484d'>safe</span>",
+        '</div>'
+    ].join('\n');
+    const clean = vm.runInContext('CarbonMarkdown.renderDocument(XSS_MD, {}).html', ctx);
+    assert.ok(!/onerror=/i.test(clean));
+    assert.ok(!/<iframe/i.test(clean));
+    assert.ok(!/<svg/i.test(clean));
+    assert.ok(!/onload=/i.test(clean));
+    assert.ok(!/javascript/i.test(clean));
+    assert.ok(!/url\(/i.test(clean));
+    assert.ok(clean.includes('color:#e5484d'));
+    assert.ok(clean.includes('>bad</a>'));
+
+    // 3. Rename remap, staged image relocation, session merge & watcher survival
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'juicemd-v21-'));
+    try {
+        const folder = path.join(tempDir, 'notes');
+        fs.mkdirSync(folder, { recursive: true });
+        const file = path.join(folder, 'draft.md');
+        fs.writeFileSync(file, 'initial', 'utf8');
+
+        const tm = new TabManager();
+        const doc = new DocumentModel();
+        doc.load(file);
+        doc.content = 'Unsaved edits';
+        doc.isDirty = true;
+        const { tab } = tm.openFileTab(file, doc);
+
+        const renamedFile = path.join(folder, 'renamed.md');
+        fs.renameSync(file, renamedFile);
+        const affected1 = tm.remapPaths(file, renamedFile);
+        assert.equal(affected1.length, 1);
+        assert.equal(tab.doc.filePath, path.resolve(renamedFile));
+        assert.equal(tab.doc.content, 'Unsaved edits');
+        assert.equal(tab.doc.isDirty, true);
+
+        const renamedFolder = path.join(tempDir, 'notes-new');
+        fs.renameSync(folder, renamedFolder);
+        const affected2 = tm.remapPaths(folder, renamedFolder);
+        assert.equal(affected2.length, 1);
+        assert.equal(tab.doc.filePath, path.resolve(renamedFolder, 'renamed.md'));
+        assert.equal(tab.doc.content, 'Unsaved edits');
+        assert.equal(tab.doc.isDirty, true);
+
+        // Staged image relocation
+        const stagedDir = path.join(tempDir, 'unsaved-assets');
+        const destDir = path.join(tempDir, 'dest');
+        fs.mkdirSync(destDir, { recursive: true });
+        const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+        const stagedPath = MediaExportUtils.saveStagedImageData(fakePng, 'png', stagedDir);
+        const destDoc = path.join(destDir, 'doc.md');
+        const rewritten = MediaExportUtils.relocateStagedImagesInMarkdown(
+            `![](${stagedPath}) and ![dup](${stagedPath})`,
+            stagedDir,
+            destDoc,
+            'copy_assets'
+        );
+        assert.ok(!rewritten.includes('unsaved-assets'));
+        assert.ok(rewritten.includes(`assets/${path.basename(stagedPath)}`));
+        assert.equal(fs.existsSync(path.join(destDir, 'assets', path.basename(stagedPath))), true);
+        assert.equal(fs.existsSync(stagedPath), false);
+
+        // SessionStore.mergeSnapshots
+        const fA = path.join(destDir, 'a.md');
+        const fB = path.join(destDir, 'b.md');
+        const merged = SessionStore.mergeSnapshots([
+            { activeIndex: 0, tabs: [{ path: fA, title: 'a.md', scrollTop: 10, dirty: false }, { path: null, title: '未命名.md', scrollTop: 0, dirty: true, draftContent: 'd1' }] },
+            { activeIndex: 1, tabs: [{ path: fA, title: 'a.md', scrollTop: 20, dirty: true, draftContent: 'dirtyA' }, { path: fB, title: 'b.md', scrollTop: 5, dirty: false }] }
+        ], 1);
+        assert.equal(merged.tabs.length, 3);
+        assert.equal(merged.tabs[0].dirty, true);
+        assert.equal(merged.tabs[0].draftContent, 'dirtyA');
+        assert.equal(merged.tabs[1].draftContent, 'd1');
+        assert.equal(merged.activeIndex, 2);
+
+        // Watcher survives atomic self-save
+        const watchFile = path.join(tempDir, 'watched.md');
+        fs.writeFileSync(watchFile, 'v0', 'utf8');
+        const wDoc = new DocumentModel();
+        wDoc.selfSaveIgnoreMs = 50;
+        wDoc.load(watchFile);
+        let fired = false;
+        wDoc.startWatching(() => { fired = true; });
+        wDoc.save('v1-self', watchFile, 'lf');
+        await new Promise(r => setTimeout(r, 120));
+        const tmpExt = path.join(tempDir, 'watched.ext.tmp');
+        fs.writeFileSync(tmpExt, 'v2-external', 'utf8');
+        fs.renameSync(tmpExt, watchFile);
+        const deadline = Date.now() + 2000;
+        while (!fired && Date.now() < deadline) {
+            await new Promise(r => setTimeout(r, 50));
+        }
+        wDoc.stopWatching();
+        assert.equal(fired, true, 'Watcher must fire after atomic self-save and external rename');
+    } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+    }
 });

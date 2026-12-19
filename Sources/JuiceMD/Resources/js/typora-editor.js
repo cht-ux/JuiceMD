@@ -332,65 +332,166 @@
             document.documentElement.style.setProperty('--tab-size', String(this.editorSettings.tabSize === 2 ? 2 : 4));
             const activeTa = this.writeEl.querySelector('.md-block-input');
             if (activeTa) activeTa.spellcheck = Boolean(this.editorSettings.spellcheck);
+            this.writeEl.querySelectorAll('.md-table-editor th[contenteditable], .md-table-editor td[contenteditable]').forEach(cell => {
+                cell.spellcheck = Boolean(this.editorSettings.spellcheck);
+            });
             if ((prevSoft !== this.editorSettings.softBreakAsBr || prevEmoji !== this.editorSettings.enableEmoji) && !this.sourceMode) {
                 this.renderAll();
             }
+        }
+
+        static computeAutoPairEdit({ value, selectionStart, selectionEnd, key }) {
+            const val = String(value || '');
+            const start = Math.max(0, Math.min(val.length, Number(selectionStart) || 0));
+            const end = Math.max(start, Math.min(val.length, Number(selectionEnd) || 0));
+            const pairs = { '(': ')', '[': ']', '{': '}', '"': '"', "'": "'", '`': '`', '*': '*' };
+            const wordRe = /[A-Za-z0-9_\u4e00-\u9fff]/;
+
+            if (key === 'Backspace' && start === end && start > 0 && start < val.length) {
+                const prev = val[start - 1];
+                const next = val[start];
+                if (prev === '`' && next === '`') {
+                    const beforePrev = start >= 2 ? val[start - 2] : '';
+                    if (beforePrev === '`') return null;
+                }
+                if (prev === '*' && next === '*') {
+                    // Delete **|** pair cleanly when empty inside
+                    if (start >= 2 && val[start - 2] === '*' && val[start + 1] === '*') {
+                        return {
+                            value: val.slice(0, start - 2) + val.slice(start + 2),
+                            selectionStart: start - 2,
+                            selectionEnd: start - 2
+                        };
+                    }
+                }
+                if (pairs[prev] === next) {
+                    return {
+                        value: val.slice(0, start - 1) + val.slice(start + 1),
+                        selectionStart: start - 1,
+                        selectionEnd: start - 1
+                    };
+                }
+                return null;
+            }
+
+            if (!pairs[key] && !['(', ')', '[', ']', '{', '}'].includes(key)) {
+                return null;
+            }
+
+            // Selection wrapping works for all pair delimiters including ` and *
+            if (start !== end && pairs[key]) {
+                const close = pairs[key];
+                const selected = val.slice(start, end);
+                return {
+                    value: val.slice(0, start) + key + selected + close + val.slice(end),
+                    selectionStart: start + 1,
+                    selectionEnd: end + 1
+                };
+            }
+
+            // Asymmetric brackets: ( ) [ ] { }
+            if (key === ')' || key === ']' || key === '}') {
+                if (val[start] === key) {
+                    return { value: val, selectionStart: start + 1, selectionEnd: start + 1 };
+                }
+                return null;
+            }
+            if (key === '(' || key === '[' || key === '{') {
+                const next = val[start] || '';
+                if (wordRe.test(next)) return null;
+                return {
+                    value: val.slice(0, start) + key + pairs[key] + val.slice(end),
+                    selectionStart: start + 1,
+                    selectionEnd: start + 1
+                };
+            }
+
+            // Markdown-aware Backtick (`): never double into 4 ticks when typing ```
+            if (key === '`') {
+                let beforeTicks = 0;
+                for (let i = start - 1; i >= 0 && val[i] === '`'; i--) beforeTicks++;
+                let afterTicks = 0;
+                for (let i = start; i < val.length && val[i] === '`'; i++) afterTicks++;
+
+                if (afterTicks >= 1 && (beforeTicks === 0 || (beforeTicks === 1 && afterTicks === 1))) {
+                    return { value: val, selectionStart: start + 1, selectionEnd: start + 1 };
+                }
+                if (beforeTicks >= 1) {
+                    return null;
+                }
+                const prev = start > 0 ? val[start - 1] : '';
+                const next = val[start] || '';
+                if (wordRe.test(prev) || wordRe.test(next)) return null;
+                return {
+                    value: val.slice(0, start) + '``' + val.slice(end),
+                    selectionStart: start + 1,
+                    selectionEnd: start + 1
+                };
+            }
+
+            // Markdown-aware Asterisk (*): single * stays literal for bullets/math; ** pairs cleanly for bold
+            if (key === '*') {
+                let beforeStars = 0;
+                for (let i = start - 1; i >= 0 && val[i] === '*'; i--) beforeStars++;
+                let afterStars = 0;
+                for (let i = start; i < val.length && val[i] === '*'; i++) afterStars++;
+
+                if (beforeStars === 2 && afterStars === 2) {
+                    return {
+                        value: val.slice(0, start) + '**' + val.slice(start),
+                        selectionStart: start + 1,
+                        selectionEnd: start + 1
+                    };
+                }
+                if (afterStars >= 1) {
+                    return { value: val, selectionStart: start + 1, selectionEnd: start + 1 };
+                }
+                if (beforeStars === 1 && afterStars === 0) {
+                    return {
+                        value: val.slice(0, start) + '***' + val.slice(start),
+                        selectionStart: start + 1,
+                        selectionEnd: start + 1
+                    };
+                }
+                return null;
+            }
+
+            // Quotes: " and '
+            if (key === '"' || key === "'") {
+                if (val[start] === key) {
+                    return { value: val, selectionStart: start + 1, selectionEnd: start + 1 };
+                }
+                const prev = start > 0 ? val[start - 1] : '';
+                const next = val[start] || '';
+                if (wordRe.test(prev) || prev === key || wordRe.test(next)) return null;
+                return {
+                    value: val.slice(0, start) + key + key + val.slice(end),
+                    selectionStart: start + 1,
+                    selectionEnd: start + 1
+                };
+            }
+
+            return null;
         }
 
         _handleAutoPairKeydown(e, ta) {
             if (!this.editorSettings.autoPairBrackets || this.readOnly) return false;
             if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return false;
 
-            const pairs = { '(': ')', '[': ']', '{': '}', '"': '"', "'": "'", '`': '`', '*': '*' };
-            const start = ta.selectionStart;
-            const end = ta.selectionEnd;
-            const val = ta.value;
-
-            if (e.key === 'Backspace' && start === end && start > 0 && start < val.length) {
-                const prev = val[start - 1];
-                const next = val[start];
-                if (pairs[prev] === next) {
-                    e.preventDefault();
-                    ta.value = val.slice(0, start - 1) + val.slice(start + 1);
-                    ta.selectionStart = ta.selectionEnd = start - 1;
-                    ta.dispatchEvent(new Event('input'));
-                    return true;
-                }
-                return false;
-            }
-
-            const closingValues = new Set(Object.values(pairs));
-            if (closingValues.has(e.key) && start === end && val[start] === e.key) {
-                // Skip over matching closing delimiter
-                if (pairs[e.key] !== e.key || val[start] === e.key) {
-                    e.preventDefault();
-                    ta.selectionStart = ta.selectionEnd = start + 1;
-                    return true;
-                }
-            }
-
-            const close = pairs[e.key];
-            if (!close) return false;
-
-            if (start !== end) {
-                e.preventDefault();
-                const selected = val.slice(start, end);
-                ta.value = val.slice(0, start) + e.key + selected + close + val.slice(end);
-                ta.selectionStart = start + 1;
-                ta.selectionEnd = end + 1;
-                ta.dispatchEvent(new Event('input'));
-                return true;
-            }
-
-            // Don't auto-pair quote/asterisk immediately after alphanumeric char (e.g., it's / 2*3)
-            if ((e.key === "'" || e.key === '"' || e.key === '*') && start > 0 && /[A-Za-z0-9]/.test(val[start - 1])) {
-                return false;
-            }
+            const edit = TyporaEditor.computeAutoPairEdit({
+                value: ta.value,
+                selectionStart: ta.selectionStart,
+                selectionEnd: ta.selectionEnd,
+                key: e.key
+            });
+            if (!edit) return false;
 
             e.preventDefault();
-            ta.value = val.slice(0, start) + e.key + close + val.slice(end);
-            ta.selectionStart = ta.selectionEnd = start + 1;
-            ta.dispatchEvent(new Event('input'));
+            const valueChanged = edit.value !== ta.value;
+            if (valueChanged) ta.value = edit.value;
+            ta.selectionStart = edit.selectionStart;
+            ta.selectionEnd = edit.selectionEnd;
+            if (valueChanged) ta.dispatchEvent(new Event('input'));
             return true;
         }
 
@@ -526,9 +627,13 @@
             if (this.activeIndex === -1 || !this.blocks[this.activeIndex]) return;
             const el = this.writeEl.querySelector(`.md-block[data-index="${this.activeIndex}"]`);
             if (!el) return;
+            const blk = this.blocks[this.activeIndex];
+            if (blk.type === 'table' && el.querySelector('.md-table-editor')) {
+                this._syncTableFromDom(el, blk);
+                return;
+            }
             const input = el.querySelector('.md-block-input, .md-code-ta, .md-math-ta');
             if (!input) return;
-            const blk = this.blocks[this.activeIndex];
             if (blk.type === 'code') {
                 const langInput = el.querySelector('.md-lang-input');
                 const lang = langInput ? langInput.value.trim() : (blk.lang || '');
@@ -560,7 +665,15 @@
             const blk = this.blocks[idx];
             if (blk.type === 'table' && el.querySelector('.md-table-editor')) {
                 this._syncTableFromDom(el, blk);
-                if (shouldRerender) this._rerenderBlock(idx);
+                const origRaw = this._activeOriginalRaw !== undefined ? this._activeOriginalRaw : blk.raw;
+                this._activeOriginalRaw = undefined;
+                if (shouldRerender) {
+                    this._rerenderBlock(idx);
+                    this.onBlockRendered(idx);
+                }
+                if (blk.raw !== origRaw) {
+                    this._emitChange(true);
+                }
                 return;
             }
 
@@ -867,6 +980,7 @@
                 block.headers.forEach((h, ci) => {
                     const th = document.createElement('th');
                     th.contentEditable = 'true';
+                    th.spellcheck = Boolean(this.editorSettings.spellcheck);
                     th.textContent = h;
                     th.style.textAlign = block.alignments[ci] || 'left';
                     th.dataset.row = '-1';
@@ -875,7 +989,7 @@
                     th.addEventListener('input', () => {
                         block.headers[ci] = th.textContent;
                         block.raw = global.CarbonMarkdown.serializeTable(block.headers, block.alignments, block.rows);
-                        this._emitChange(false);
+                        this._emitChange(true);
                     });
                     htr.appendChild(th);
                 });
@@ -888,6 +1002,7 @@
                     row.forEach((cell, ci) => {
                         const td = document.createElement('td');
                         td.contentEditable = 'true';
+                        td.spellcheck = Boolean(this.editorSettings.spellcheck);
                         td.textContent = cell;
                         td.style.textAlign = block.alignments[ci] || 'left';
                         td.dataset.row = String(ri);
@@ -896,7 +1011,7 @@
                         td.addEventListener('input', () => {
                             block.rows[ri][ci] = td.textContent;
                             block.raw = global.CarbonMarkdown.serializeTable(block.headers, block.alignments, block.rows);
-                            this._emitChange(false);
+                            this._emitChange(true);
                         });
                         tr.appendChild(td);
                     });
@@ -1143,12 +1258,13 @@
 
                 // Paragraph: Enter creates a clean new paragraph block (Typora behavior!)
                 if (blk.type === 'paragraph') {
-                    // Check if user just typed ```lang or $$ to turn into fenced code / math block
-                    const fenceTrigger = val.trim().match(/^```([a-zA-Z0-9_-]*)$/);
+                    // Check if user just typed ```lang or ~~~lang to turn into fenced code / math block
+                    const fenceTrigger = val.trim().match(/^(```|~~~)([a-zA-Z0-9_+-]*)$/);
                     if (fenceTrigger && start === val.length) {
                         e.preventDefault();
-                        const lang = fenceTrigger[1] || '';
-                        this.blocks[idx] = { type: 'code', lang, code: '', fence: '```', raw: `\`\`\`${lang}\n\n\`\`\`` };
+                        const fence = fenceTrigger[1];
+                        const lang = fenceTrigger[2] || this.editorSettings.defaultCodeLang || '';
+                        this.blocks[idx] = { type: 'code', lang, code: '', fence, raw: `${fence}${lang}\n\n${fence}` };
                         this.activeIndex = -1;
                         this.renderAll();
                         this.activateBlock(idx, 'start');
@@ -1708,7 +1824,16 @@
         }
 
         undo() {
-            if (this.readOnly || this.undoStack.length <= 1) return;
+            if (this.readOnly) return;
+            clearTimeout(this._historyTimer);
+            this._historyTimer = null;
+            const live = this.getMarkdown();
+            if (this.undoStack[this.undoStack.length - 1] !== live) {
+                this.undoStack.push(live);
+                if (this.undoStack.length > 120) this.undoStack.shift();
+                this.redoStack = [];
+            }
+            if (this.undoStack.length <= 1) return;
             this._isApplyingHistory = true;
             const current = this.undoStack.pop();
             this.redoStack.push(current);

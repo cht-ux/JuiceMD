@@ -18,9 +18,19 @@ class DocumentModel {
         this.content = content;
         this.isDirty = false;
         this.detectedLineEnding = '\n';
+        this.selfSaveIgnoreMs = 900;
         this._watcher = null;
         this._debounceTimer = null;
+        this._externalChangeHandler = null;
         this._lastSelfSaveTime = 0;
+    }
+
+    /** Updates the backing file path (e.g. after file or parent-folder rename) without modifying content or dirty state. */
+    updateFilePath(newPath) {
+        this.filePath = path.resolve(newPath);
+        if (this._externalChangeHandler) {
+            this._attachWatcher();
+        }
     }
 
     get title() {
@@ -64,6 +74,9 @@ class DocumentModel {
         this.filePath = target;
         this.content = text;
         this.isDirty = false;
+        if (this._externalChangeHandler) {
+            this._attachWatcher();
+        }
         return text;
     }
 
@@ -96,19 +109,33 @@ class DocumentModel {
         this.content = formatted;
         this.detectedLineEnding = formatted.includes('\r\n') ? '\r\n' : '\n';
         this.isDirty = false;
+        if (this._externalChangeHandler) {
+            this._attachWatcher();
+        }
         return dest;
     }
 
     startWatching(onExternalChange) {
-        this.stopWatching();
-        if (!this.filePath || !fs.existsSync(this.filePath)) return;
+        this._externalChangeHandler = onExternalChange;
+        this._attachWatcher();
+    }
+
+    _attachWatcher() {
+        this._detachWatcher();
+        if (!this.filePath || !this._externalChangeHandler || !fs.existsSync(this.filePath)) return;
+        const handler = this._externalChangeHandler;
         try {
-            this._watcher = fs.watch(this.filePath, { persistent: false }, () => {
-                if (Date.now() - this._lastSelfSaveTime < 900) return;
+            this._watcher = fs.watch(this.filePath, { persistent: false }, (eventType) => {
+                const isRename = eventType === 'rename';
+                const isSelfSave = Date.now() - this._lastSelfSaveTime < this.selfSaveIgnoreMs;
                 clearTimeout(this._debounceTimer);
                 this._debounceTimer = setTimeout(() => {
-                    if (Date.now() - this._lastSelfSaveTime < 900) return;
-                    onExternalChange();
+                    if (isRename && this._externalChangeHandler) {
+                        this._attachWatcher();
+                    }
+                    if (!isSelfSave && Date.now() - this._lastSelfSaveTime >= this.selfSaveIgnoreMs) {
+                        handler();
+                    }
                 }, 140);
             });
         } catch {
@@ -116,13 +143,18 @@ class DocumentModel {
         }
     }
 
-    stopWatching() {
+    _detachWatcher() {
         clearTimeout(this._debounceTimer);
         this._debounceTimer = null;
         if (this._watcher) {
             try { this._watcher.close(); } catch {}
             this._watcher = null;
         }
+    }
+
+    stopWatching() {
+        this._externalChangeHandler = null;
+        this._detachWatcher();
     }
 
     static resolveLocalAssetURL(src, baseDir) {
@@ -305,6 +337,30 @@ class TabManager {
         const idx = this.tabs.findIndex(t => t.id === ofID);
         if (idx < 0 || idx + 1 >= this.tabs.length) return [];
         return this.tabs.slice(idx + 1).map(t => t.id);
+    }
+
+    /** Remaps open tab file paths after a file or parent-folder rename without losing unsaved edits. */
+    remapPaths(oldPath, newPath) {
+        const oldResolved = path.resolve(oldPath);
+        const newResolved = path.resolve(newPath);
+        const oldNorm = normalizePathForCompare(oldResolved);
+        const oldPrefix = oldNorm.endsWith(path.sep) ? oldNorm : oldNorm + path.sep;
+        const affected = [];
+
+        for (const tab of this.tabs) {
+            if (!tab.doc.filePath) continue;
+            const curNorm = normalizePathForCompare(tab.doc.filePath);
+            if (curNorm === oldNorm) {
+                tab.doc.updateFilePath(newResolved);
+                affected.push(tab);
+            } else if (curNorm.startsWith(oldPrefix)) {
+                const rel = path.relative(oldResolved, tab.doc.filePath);
+                const mapped = path.resolve(newResolved, rel);
+                tab.doc.updateFilePath(mapped);
+                affected.push(tab);
+            }
+        }
+        return affected;
     }
 
     descriptors() {
@@ -645,6 +701,52 @@ class SessionStore {
 
         activeIdx = entries.length === 0 ? 0 : Math.max(0, Math.min(activeIdx, entries.length - 1));
         return { version: 1, activeIndex: activeIdx, tabs: entries };
+    }
+
+    /** Merges session snapshots from multiple windows, deduplicating file-backed tabs (preferring dirty buffers). */
+    static mergeSnapshots(snapshots, preferredSnapshotIndex = 0) {
+        const list = Array.isArray(snapshots) ? snapshots : [];
+        const merged = [];
+        const indexByPath = new Map();
+        const safePref = (preferredSnapshotIndex >= 0 && preferredSnapshotIndex < list.length) ? preferredSnapshotIndex : 0;
+        let preferredActivePath = null;
+        let preferredActiveUntitledOffset = null;
+
+        list.forEach((snap, snapIdx) => {
+            if (!snap || !Array.isArray(snap.tabs)) return;
+            const safeActive = (snap.activeIndex >= 0 && snap.activeIndex < snap.tabs.length) ? snap.activeIndex : -1;
+            snap.tabs.forEach((entry, tabIdx) => {
+                if (!entry) return;
+                if (entry.path) {
+                    const key = normalizePathForCompare(entry.path);
+                    if (indexByPath.has(key)) {
+                        const existingIdx = indexByPath.get(key);
+                        if (entry.dirty && !merged[existingIdx].dirty) {
+                            merged[existingIdx] = entry;
+                        }
+                    } else {
+                        indexByPath.set(key, merged.length);
+                        merged.push(entry);
+                    }
+                    if (snapIdx === safePref && tabIdx === safeActive) {
+                        preferredActivePath = key;
+                    }
+                } else {
+                    if (snapIdx === safePref && tabIdx === safeActive) {
+                        preferredActiveUntitledOffset = merged.length;
+                    }
+                    merged.push(entry);
+                }
+            });
+        });
+
+        let activeIndex = 0;
+        if (preferredActivePath && indexByPath.has(preferredActivePath)) {
+            activeIndex = indexByPath.get(preferredActivePath);
+        } else if (preferredActiveUntitledOffset !== null && preferredActiveUntitledOffset < merged.length) {
+            activeIndex = preferredActiveUntitledOffset;
+        }
+        return { version: 1, activeIndex, tabs: merged };
     }
 }
 
@@ -1059,6 +1161,73 @@ const MediaExportUtils = {
                 return full;
             }
         });
+    },
+
+    defaultUnsavedStagingDir() {
+        return path.join(TranslationCache.defaultDataDir(), 'unsaved-assets');
+    },
+
+    saveStagedImageData(buffer, ext, stagedDirPath = null) {
+        const dir = stagedDirPath ? path.resolve(stagedDirPath) : MediaExportUtils.defaultUnsavedStagingDir();
+        fs.mkdirSync(dir, { recursive: true });
+        let safeExt = String(ext || 'png').toLowerCase().replace(/jpeg/, 'jpg');
+        if (!safeExt) safeExt = 'png';
+        const d = new Date();
+        const pad = n => String(n).padStart(2, '0');
+        const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+        const suffix = crypto.randomUUID().slice(0, 4);
+        const baseName = `image-${stamp}-${suffix}.${safeExt}`;
+        const unique = MediaExportUtils._uniqueDest(dir, baseName);
+        fs.writeFileSync(unique.filePath, buffer);
+        return unique.filePath;
+    },
+
+    relocateStagedImagesInMarkdown(markdown, stagedDirPath, destDocPath, action, customFolder = 'assets', encodePath = false) {
+        const pattern = /(!\[[^\]]*\]\()(<[^>]+>|(?:[^()\n]|\([^()\n]*\))+?)((?:\s+"[^"]*")?\))/g;
+        const normStaged = normalizePathForCompare(stagedDirPath);
+        const stagedPrefix = normStaged.endsWith(path.sep) ? normStaged : normStaged + path.sep;
+        const destBaseDir = path.dirname(path.resolve(destDocPath));
+        const destTitle = path.basename(destDocPath);
+        const effectiveAction = action === 'relative' ? 'copy_assets' : action;
+
+        const relocatedMap = new Map();
+        const stagedToDelete = [];
+
+        const updated = String(markdown || '').replace(pattern, (full, prefix, rawToken, suffix) => {
+            const inner = (rawToken.startsWith('<') && rawToken.endsWith('>'))
+                ? rawToken.slice(1, -1).trim()
+                : rawToken.trim();
+            const resolved = DocumentModel.resolveLocalAssetURL(inner, '');
+            if (!resolved) return full;
+            const normResolved = normalizePathForCompare(resolved);
+            if (!normResolved.startsWith(stagedPrefix)) return full;
+
+            let relPath;
+            if (relocatedMap.has(normResolved)) {
+                relPath = relocatedMap.get(normResolved);
+            } else {
+                try {
+                    relPath = MediaExportUtils.copyOrReferenceImage(
+                        resolved,
+                        destBaseDir,
+                        destTitle,
+                        effectiveAction,
+                        customFolder,
+                        encodePath
+                    );
+                    relocatedMap.set(normResolved, relPath);
+                    stagedToDelete.push(resolved);
+                } catch {
+                    return full;
+                }
+            }
+            return `${prefix}${relPath}${suffix}`;
+        });
+
+        for (const f of stagedToDelete) {
+            try { fs.unlinkSync(f); } catch {}
+        }
+        return updated;
     }
 };
 

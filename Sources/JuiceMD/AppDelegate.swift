@@ -1,4 +1,5 @@
 import AppKit
+import JuiceMDCore
 import Foundation
 
 @MainActor
@@ -27,6 +28,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { @MainActor in
                 self?.handleSystemAppearanceChanged()
             }
+        }
+        MainWindowController.unifiedSessionSaver = { [weak self] in
+            self?.saveUnifiedSession()
         }
 
         // Open CLI path arguments if passed
@@ -63,35 +67,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return false
     }
 
+    private func saveUnifiedSession() {
+        guard Preferences.shared.restoreSession else {
+            SessionStore().clear()
+            return
+        }
+        guard !controllers.isEmpty else { return }
+        let snapshots = controllers.map { $0.buildSessionSnapshot() }
+        let activeIdx = controllers.firstIndex(where: { $0 === activeController }) ?? 0
+        let merged = SessionStore.mergeSnapshots(snapshots, preferredSnapshotIndex: activeIdx)
+        SessionStore().save(merged)
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        let dirtyControllers = controllers.filter { !$0.tabManager.dirtyTabs.isEmpty }
-        guard !dirtyControllers.isEmpty else {
-            for wc in controllers {
-                wc.saveSessionNow()
+        guard !controllers.isEmpty else { return .terminateNow }
+
+        let allControllers = controllers
+        let group = DispatchGroup()
+        for wc in allControllers {
+            group.enter()
+            wc.snapshotActiveTabForTermination {
+                group.leave()
             }
-            return .terminateNow
         }
 
-        var queue = dirtyControllers
-        func nextWindow() {
-            guard !queue.isEmpty else {
-                for wc in self.controllers {
-                    wc.saveSessionNow()
+        group.notify(queue: .main) { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else {
+                    sender.reply(toApplicationShouldTerminate: true)
+                    return
                 }
-                sender.reply(toApplicationShouldTerminate: true)
-                return
-            }
-            let wc = queue.removeFirst()
-            wc.window?.makeKeyAndOrderFront(nil)
-            wc.confirmCloseAllDirtyTabs { proceed in
-                if proceed {
-                    nextWindow()
-                } else {
-                    sender.reply(toApplicationShouldTerminate: false)
+                let dirtyControllers = self.controllers.filter { !$0.tabManager.dirtyTabs.isEmpty }
+                guard !dirtyControllers.isEmpty else {
+                    self.saveUnifiedSession()
+                    sender.reply(toApplicationShouldTerminate: true)
+                    return
                 }
+
+                var queue = dirtyControllers
+                @MainActor
+                func nextWindow() {
+                    guard !queue.isEmpty else {
+                        self.saveUnifiedSession()
+                        sender.reply(toApplicationShouldTerminate: true)
+                        return
+                    }
+                    let wc = queue.removeFirst()
+                    wc.window?.makeKeyAndOrderFront(nil)
+                    wc.confirmCloseAllDirtyTabs { proceed in
+                        if proceed {
+                            nextWindow()
+                        } else {
+                            sender.reply(toApplicationShouldTerminate: false)
+                        }
+                    }
+                }
+                nextWindow()
             }
         }
-        nextWindow()
         return .terminateLater
     }
 
@@ -109,8 +142,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @discardableResult
-    func createWindow(fileURL: URL? = nil, folderURL: URL? = nil) -> MainWindowController {
-        let wc = MainWindowController(initialFileURL: fileURL, initialFolderURL: folderURL)
+    func createWindow(fileURL: URL? = nil, folderURL: URL? = nil, allowSessionRestore: Bool = true) -> MainWindowController {
+        let wc = MainWindowController(
+            initialFileURL: fileURL,
+            initialFolderURL: folderURL,
+            allowSessionRestore: allowSessionRestore
+        )
         controllers.append(wc)
         NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification,
@@ -135,7 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #else
         let archLabel = "Intel 原生版"
         #endif
-        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.0.0"
+        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.1.0"
         alert.informativeText = "版本 \(version) (\(archLabel))\n\n受 Typora 启发的极简 macOS Markdown 阅读与写作应用。\n支持实时无缝渲染、浏览器式多标签页、划词与双语对照翻译、AI 划词问答、多主题切换、大纲导航、数学公式、流程图及 PDF/HTML 导出。"
         alert.addButton(withTitle: "好")
         alert.runModal()
@@ -150,7 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func newWindow(_ sender: Any?) {
-        createWindow()
+        createWindow(allowSessionRestore: controllers.isEmpty)
     }
 
     @objc func newTab(_ sender: Any?) {

@@ -100,7 +100,7 @@ final class JuiceMDTests: XCTestCase {
             .deletingLastPathComponent() // project root
             .appendingPathComponent("Sources/JuiceMD/Resources/js")
 
-        for file in ["syntax-highlight.js", "math-renderer.js", "mermaid-renderer.js", "markdown-parser.js", "selection-toolbar.js"] {
+        for file in ["syntax-highlight.js", "math-renderer.js", "mermaid-renderer.js", "markdown-parser.js", "typora-editor.js", "selection-toolbar.js"] {
             let src = try String(contentsOf: root.appendingPathComponent(file), encoding: .utf8)
             ctx.evaluateScript(src)
             if let err = jsError {
@@ -552,5 +552,165 @@ final class JuiceMDTests: XCTestCase {
         XCTAssertFalse(htmlDisabled.contains("🚀"))
         XCTAssertTrue(htmlDisabled.contains(":rocket:"))
         XCTAssertFalse(htmlDisabled.contains("<br>"))
+    }
+
+    func testAutoPairMarkdownStateMachine() throws {
+        let ctx = try makeJSContext()
+        // 1. Typing 3 backticks produces "```" at caret 3 (never 4 backticks)
+        let tick1 = ctx.evaluateScript("JSON.stringify(TyporaEditor.computeAutoPairEdit({ value: '', selectionStart: 0, selectionEnd: 0, key: '`' }))")!.toString()!
+        XCTAssertTrue(tick1.contains("\"value\":\"``\""))
+        XCTAssertTrue(tick1.contains("\"selectionStart\":1"))
+
+        let tick2 = ctx.evaluateScript("JSON.stringify(TyporaEditor.computeAutoPairEdit({ value: '``', selectionStart: 1, selectionEnd: 1, key: '`' }))")!.toString()!
+        XCTAssertTrue(tick2.contains("\"value\":\"``\""))
+        XCTAssertTrue(tick2.contains("\"selectionStart\":2"))
+
+        let tick3 = ctx.evaluateScript("TyporaEditor.computeAutoPairEdit({ value: '``', selectionStart: 2, selectionEnd: 2, key: '`' })")!
+        XCTAssertTrue(tick3.isNull, "3rd backtick must fall through to insert literal ```")
+
+        // 2. Inline code closing skips over
+        let tickClose = ctx.evaluateScript("JSON.stringify(TyporaEditor.computeAutoPairEdit({ value: '`code`', selectionStart: 5, selectionEnd: 5, key: '`' }))")!.toString()!
+        XCTAssertTrue(tickClose.contains("\"selectionStart\":6"))
+
+        // 3. Single * stays literal; double * expands to **|** and skips on closing **
+        let star1 = ctx.evaluateScript("TyporaEditor.computeAutoPairEdit({ value: '', selectionStart: 0, selectionEnd: 0, key: '*' })")!
+        XCTAssertTrue(star1.isNull)
+
+        let star2 = ctx.evaluateScript("JSON.stringify(TyporaEditor.computeAutoPairEdit({ value: '*', selectionStart: 1, selectionEnd: 1, key: '*' }))")!.toString()!
+        XCTAssertTrue(star2.contains("\"value\":\"****\""))
+        XCTAssertTrue(star2.contains("\"selectionStart\":2"))
+
+        let starSkip1 = ctx.evaluateScript("JSON.stringify(TyporaEditor.computeAutoPairEdit({ value: '**bold**', selectionStart: 6, selectionEnd: 6, key: '*' }))")!.toString()!
+        XCTAssertTrue(starSkip1.contains("\"selectionStart\":7"))
+
+        let starSkip2 = ctx.evaluateScript("JSON.stringify(TyporaEditor.computeAutoPairEdit({ value: '**bold**', selectionStart: 7, selectionEnd: 7, key: '*' }))")!.toString()!
+        XCTAssertTrue(starSkip2.contains("\"selectionStart\":8"))
+
+        // 4. Selection wrapping with * twice produces **sel**
+        let wrap1 = ctx.evaluateScript("JSON.stringify(TyporaEditor.computeAutoPairEdit({ value: 'sel', selectionStart: 0, selectionEnd: 3, key: '*' }))")!.toString()!
+        XCTAssertTrue(wrap1.contains("\"value\":\"*sel*\""))
+        let wrap2 = ctx.evaluateScript("JSON.stringify(TyporaEditor.computeAutoPairEdit({ value: '*sel*', selectionStart: 1, selectionEnd: 4, key: '*' }))")!.toString()!
+        XCTAssertTrue(wrap2.contains("\"value\":\"**sel**\""))
+    }
+
+    func testStrictHTMLAllowlistSanitizerBlocksXSSBypasses() throws {
+        let ctx = try makeJSContext()
+        let xssBlock = """
+        <div>
+        <img/src=x/onerror=alert(1)>
+        <iframe srcdoc="<script>alert(1)</script>"></iframe>
+        <svg onload=alert(1)><circle/></svg>
+        <a href="javascript&#58;alert(1)">bad</a>
+        <span style='background:url(javascript:1);color:#e5484d'>safe</span>
+        </div>
+        """
+        ctx.setObject(xssBlock, forKeyedSubscript: "XSS_MD" as NSString)
+        let html = ctx.evaluateScript("CarbonMarkdown.renderDocument(XSS_MD, {}).html")!.toString()!
+        XCTAssertFalse(html.lowercased().contains("onerror="))
+        XCTAssertFalse(html.lowercased().contains("<iframe"))
+        XCTAssertFalse(html.lowercased().contains("<svg"))
+        XCTAssertFalse(html.lowercased().contains("onload="))
+        XCTAssertFalse(html.lowercased().contains("javascript"))
+        XCTAssertFalse(html.lowercased().contains("url("))
+        XCTAssertTrue(html.contains("color:#e5484d"))
+        XCTAssertTrue(html.contains(">bad</a>"))
+    }
+
+    func testRenameRemapPreservesDirtyContentAndWatcherSurvivesAtomicSave() throws {
+        let folder = tempDir.appendingPathComponent("notes")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("draft.md")
+        try "initial".write(to: file, atomically: true, encoding: .utf8)
+
+        let tm = TabManager()
+        let doc = DocumentModel()
+        _ = try doc.load(from: file)
+        doc.content = "Unsaved draft"
+        doc.isDirty = true
+        let (tab, _) = tm.openFileTab(url: file, loadedDoc: doc)
+
+        // File rename preserves dirty state & unsaved text
+        let renamedFile = folder.appendingPathComponent("renamed.md")
+        try FileManager.default.moveItem(at: file, to: renamedFile)
+        let affected1 = tm.remapPaths(from: file, to: renamedFile)
+        XCTAssertEqual(affected1.count, 1)
+        XCTAssertEqual(tab.doc.fileURL?.standardizedFileURL, renamedFile.standardizedFileURL)
+        XCTAssertEqual(tab.doc.content, "Unsaved draft")
+        XCTAssertTrue(tab.doc.isDirty)
+
+        // Parent folder rename updates child tab path without losing edits
+        let renamedFolder = tempDir.appendingPathComponent("notes-renamed")
+        try FileManager.default.moveItem(at: folder, to: renamedFolder)
+        let expectedChild = renamedFolder.appendingPathComponent("renamed.md")
+        let affected2 = tm.remapPaths(from: folder, to: renamedFolder)
+        XCTAssertEqual(affected2.count, 1)
+        XCTAssertEqual(tab.doc.fileURL?.standardizedFileURL, expectedChild.standardizedFileURL)
+        XCTAssertEqual(tab.doc.content, "Unsaved draft")
+        XCTAssertTrue(tab.doc.isDirty)
+
+        // Watcher survives self atomic save
+        let watchFile = tempDir.appendingPathComponent("watched.md")
+        try "v0".write(to: watchFile, atomically: true, encoding: .utf8)
+        let wDoc = DocumentModel()
+        wDoc.selfSaveIgnoreInterval = 0.05
+        _ = try wDoc.load(from: watchFile)
+
+        let exp = expectation(description: "Watcher fires after atomic self-save")
+        final class FireBox: @unchecked Sendable { var fired = false }
+        let box = FireBox()
+        wDoc.startWatching {
+            if !box.fired {
+                box.fired = true
+                exp.fulfill()
+            }
+        }
+        _ = try wDoc.save(content: "v1-self", to: watchFile, lineEnding: "lf")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            try? "v2-external".write(to: watchFile, atomically: true, encoding: .utf8)
+        }
+        wait(for: [exp], timeout: 3.0)
+        wDoc.stopWatching()
+    }
+
+    func testStagedImageRelocationAndMultiWindowSessionMerge() throws {
+        let stagedDir = tempDir.appendingPathComponent("unsaved-assets")
+        let destDir = tempDir.appendingPathComponent("saved-doc")
+        try FileManager.default.createDirectory(at: destDir, withIntermediateDirectories: true)
+
+        let fakePng = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let stagedURL = try MediaExportUtils.saveStagedImageData(fakePng, ext: "png", stagedDir: stagedDir)
+        let md = "First ![](\(stagedURL.path)) and second ![dup](\(stagedURL.path))"
+        let destDoc = destDir.appendingPathComponent("note.md")
+
+        let rewritten = MediaExportUtils.relocateStagedImagesInMarkdown(
+            md,
+            stagedDir: stagedDir,
+            destDocURL: destDoc,
+            action: "copy_assets",
+            encodePath: false
+        )
+        XCTAssertFalse(rewritten.contains("unsaved-assets"))
+        XCTAssertTrue(rewritten.contains("assets/\(stagedURL.lastPathComponent)"))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: destDir.appendingPathComponent("assets/\(stagedURL.lastPathComponent)").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stagedURL.path))
+
+        // SessionStore.mergeSnapshots deduplicates file paths (preferring dirty) and preserves untitled drafts
+        let fA = destDir.appendingPathComponent("a.md").path
+        let fB = destDir.appendingPathComponent("b.md").path
+        let s1 = SessionSnapshot(activeIndex: 0, tabs: [
+            SessionTabEntry(path: fA, title: "a.md", scrollTop: 10, dirty: false),
+            SessionTabEntry(path: nil, title: "未命名.md", scrollTop: 0, dirty: true, draftContent: "draft-1")
+        ])
+        let s2 = SessionSnapshot(activeIndex: 1, tabs: [
+            SessionTabEntry(path: fA, title: "a.md", scrollTop: 50, dirty: true, draftContent: "dirty-A"),
+            SessionTabEntry(path: fB, title: "b.md", scrollTop: 20, dirty: false)
+        ])
+        let merged = SessionStore.mergeSnapshots([s1, s2], preferredSnapshotIndex: 1)
+        XCTAssertEqual(merged.tabs.count, 3)
+        XCTAssertEqual(merged.tabs[0].draftContent, "dirty-A")
+        XCTAssertTrue(merged.tabs[0].dirty)
+        XCTAssertEqual(merged.tabs[1].draftContent, "draft-1")
+        XCTAssertEqual(merged.tabs[2].path, fB)
+        XCTAssertEqual(merged.activeIndex, 2)
     }
 }

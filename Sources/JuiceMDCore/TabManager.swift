@@ -146,6 +146,29 @@ public final class TabManager {
         return tabs[(idx + 1)...].map(\.id)
     }
 
+    /// Remaps open tab file paths after a file or parent-folder rename without losing unsaved edits.
+    @discardableResult
+    public func remapPaths(from oldURL: URL, to newURL: URL) -> [EditorTab] {
+        let oldStd = oldURL.standardizedFileURL.path
+        let newStd = newURL.standardizedFileURL.path
+        let oldPrefix = oldStd.hasSuffix("/") ? oldStd : oldStd + "/"
+        var affected: [EditorTab] = []
+
+        for tab in tabs {
+            guard let cur = tab.doc.fileURL?.standardizedFileURL.path else { continue }
+            if cur == oldStd {
+                tab.doc.updateFileURL(URL(fileURLWithPath: newStd))
+                affected.append(tab)
+            } else if cur.hasPrefix(oldPrefix) {
+                let rel = String(cur.dropFirst(oldPrefix.count))
+                let mapped = URL(fileURLWithPath: newStd).appendingPathComponent(rel)
+                tab.doc.updateFileURL(mapped)
+                affected.append(tab)
+            }
+        }
+        return affected
+    }
+
     public func descriptors() -> [TabDescriptor] {
         var titleCounts: [String: Int] = [:]
         for t in tabs {

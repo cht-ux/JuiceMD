@@ -8,7 +8,9 @@ public final class DocumentModel {
 
     private var fileDescriptor: CInt = -1
     private var watchSource: DispatchSourceFileSystemObject?
+    private var externalChangeHandler: (@MainActor @Sendable () -> Void)?
     private var lastSelfSaveTime: Date = .distantPast
+    public var selfSaveIgnoreInterval: TimeInterval = 0.8
 
     public var title: String {
         fileURL?.lastPathComponent ?? "未命名.md"
@@ -21,6 +23,14 @@ public final class DocumentModel {
     public init(fileURL: URL? = nil, content: String = "") {
         self.fileURL = fileURL
         self.content = content
+    }
+
+    /// Updates the backing file URL (e.g. after file or parent-folder rename) without modifying content or dirty state.
+    public func updateFileURL(_ newURL: URL) {
+        self.fileURL = newURL.standardizedFileURL
+        if externalChangeHandler != nil {
+            attachWatchSource()
+        }
     }
 
     public static func readText(from url: URL) throws -> String {
@@ -41,6 +51,9 @@ public final class DocumentModel {
         self.fileURL = url
         self.content = rawText
         self.isDirty = false
+        if externalChangeHandler != nil {
+            attachWatchSource()
+        }
         return rawText
     }
 
@@ -75,12 +88,20 @@ public final class DocumentModel {
         self.content = formatted
         self.detectedLineEnding = formatted.contains("\r\n") ? "\r\n" : "\n"
         self.isDirty = false
+        if externalChangeHandler != nil {
+            attachWatchSource()
+        }
         return dest
     }
 
     public func startWatching(onExternalChange: @escaping @MainActor @Sendable () -> Void) {
-        stopWatching()
-        guard let url = fileURL else { return }
+        self.externalChangeHandler = onExternalChange
+        attachWatchSource()
+    }
+
+    private func attachWatchSource() {
+        detachWatchSource()
+        guard let url = fileURL, let handler = externalChangeHandler else { return }
 
         let fd = open(url.path, O_EVTONLY)
         guard fd >= 0 else { return }
@@ -91,13 +112,30 @@ public final class DocumentModel {
             eventMask: [.write, .rename, .delete, .extend],
             queue: DispatchQueue.global(qos: .utility)
         )
-        source.setEventHandler { [weak self] in
-            guard let self else { return }
-            if Date().timeIntervalSince(self.lastSelfSaveTime) < 0.8 {
-                return
+        source.setEventHandler { [weak self, weak source] in
+            guard let self, let source else { return }
+            let flags = source.data
+            let isAtomicReplace = flags.contains(.delete) || flags.contains(.rename)
+            let isSelfSave = Date().timeIntervalSince(self.lastSelfSaveTime) < self.selfSaveIgnoreInterval
+
+            if isAtomicReplace {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                    guard let self, self.externalChangeHandler != nil else { return }
+                    self.attachWatchSource()
+                }
             }
-            Task { @MainActor in
-                onExternalChange()
+
+            guard !isSelfSave else { return }
+            if isAtomicReplace {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    Task { @MainActor in
+                        handler()
+                    }
+                }
+            } else {
+                Task { @MainActor in
+                    handler()
+                }
             }
         }
         source.setCancelHandler { [fd] in
@@ -107,10 +145,15 @@ public final class DocumentModel {
         source.resume()
     }
 
-    public func stopWatching() {
+    private func detachWatchSource() {
         watchSource?.cancel()
         watchSource = nil
         fileDescriptor = -1
+    }
+
+    public func stopWatching() {
+        externalChangeHandler = nil
+        detachWatchSource()
     }
 
     deinit {

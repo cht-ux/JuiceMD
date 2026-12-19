@@ -31,6 +31,10 @@ const { TranslationService } = require('./translation-service');
 const { buildApplicationMenu } = require('./menu-builder');
 
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'tiff', 'avif', 'heic']);
+const BLOCKED_EXECUTABLE_EXTENSIONS = new Set([
+    'app', 'exe', 'bat', 'cmd', 'msi', 'vbs', 'vbe', 'js', 'jse', 'wsf', 'wsh',
+    'ps1', 'scr', 'com', 'hta', 'sh', 'command', 'tool', 'pkg', 'dmg', 'cpl'
+]);
 
 const MIME_TYPES = {
     '.png': 'image/png',
@@ -170,7 +174,7 @@ function getActiveController() {
 function rebuildAppMenu() {
     const handlers = {
         newTab: () => (getActiveController() || createWindow()).newUntitledTab(),
-        newWindow: () => createWindow(),
+        newWindow: () => createWindow({ allowSessionRestore: controllers.size === 0 }),
         openFile: () => (getActiveController() || createWindow()).openFileDialog(),
         openFolder: () => (getActiveController() || createWindow()).openFolderDialog(),
         quickOpen: () => getActiveController()?.execEditorCommand('quickOpen'),
@@ -242,7 +246,7 @@ function rebuildAppMenu() {
 function showAboutDialog() {
     const parent = getActiveController()?.win;
     const archLabel = process.arch === 'arm64' ? 'Windows ARM64 原生版' : 'Windows x64 原生版';
-    const version = app.getVersion() || '2.0.0';
+    const version = app.getVersion() || '2.1.0';
     dialog.showMessageBox(parent || undefined, {
         type: 'info',
         title: '关于 JuiceMD',
@@ -252,8 +256,34 @@ function showAboutDialog() {
     });
 }
 
+function broadcastPreferencesToAllWindows() {
+    const resolved = preferences.effectiveTheme(nativeTheme.shouldUseDarkColors);
+    const dict = preferences.toDictionary(secretStore, translationService, nativeTheme.shouldUseDarkColors);
+    for (const c of controllers) {
+        if (!c.isAlive) continue;
+        c.applyWindowAppearance(resolved);
+        c.applyNativeSpellcheck(preferences.spellcheck);
+        c.pushSettingsToWeb();
+        c.callRenderer('applyPreferences', dict);
+    }
+}
+
+function saveUnifiedSession() {
+    if (!preferences.restoreSession) {
+        new SessionStore().clear();
+        return;
+    }
+    const list = Array.from(controllers);
+    if (list.length === 0) return;
+    const snapshots = list.map(c => SessionStore.buildSnapshot(c.tabManager, c.discardedUntitledIDs));
+    const activeCtrl = getActiveController();
+    const activeIdx = Math.max(0, list.indexOf(activeCtrl));
+    const merged = SessionStore.mergeSnapshots(snapshots, activeIdx);
+    new SessionStore().save(merged);
+}
+
 class WindowController {
-    constructor({ initialFilePath = null, initialFolderPath = null } = {}) {
+    constructor({ initialFilePath = null, initialFolderPath = null, allowSessionRestore = true } = {}) {
         this.tabManager = new TabManager();
         this.workspace = new WorkspaceModel();
         this.sessionStore = new SessionStore();
@@ -290,11 +320,12 @@ class WindowController {
                 contextIsolation: true,
                 nodeIntegration: false,
                 sandbox: true,
-                spellcheck: false
+                spellcheck: true
             }
         });
 
         this.webContentsId = this.win.webContents.id;
+        this.applyNativeSpellcheck(preferences.spellcheck);
         controllers.add(this);
         controllersByWebContentsId.set(this.webContentsId, this);
         lastFocusedController = this;
@@ -321,7 +352,7 @@ class WindowController {
 
         if (initialFolderPath) {
             this.loadWelcomeOrEmpty();
-        } else if (preferences.startupBehavior === 'restore') {
+        } else if (allowSessionRestore && preferences.startupBehavior === 'restore') {
             this.restoreSessionOrFallback(initialFilePath);
         } else if (initialFilePath) {
             this.openFile(initialFilePath);
@@ -444,6 +475,16 @@ class WindowController {
         });
     }
 
+    applyNativeSpellcheck(enabled) {
+        if (!this.isAlive) return;
+        try {
+            const ses = this.win.webContents.session;
+            if (ses && typeof ses.setSpellCheckerEnabled === 'function') {
+                ses.setSpellCheckerEnabled(Boolean(enabled));
+            }
+        } catch {}
+    }
+
     applyWindowAppearance(theme) {
         if (!this.isAlive) return;
         const style = themeWindowStyle(theme);
@@ -476,12 +517,22 @@ class WindowController {
     async snapshotActiveTab() {
         const current = this.tabManager.activeTab;
         if (!this.isWebReady || !current || !this.isAlive) return;
+        const expectedID = current.id;
         try {
             const dict = await this.win.webContents.executeJavaScript(
                 'window.JuiceApp ? window.JuiceApp.getTabSnapshot() : null'
             );
-            if (dict && typeof dict === 'object') {
-                if (typeof dict.content === 'string') current.doc.content = dict.content;
+            if (this.tabManager.activeTabID === expectedID && dict && typeof dict === 'object') {
+                if (typeof dict.content === 'string') {
+                    const normNew = dict.content.replace(/\r\n/g, '\n');
+                    const normOld = String(current.doc.content || '').replace(/\r\n/g, '\n');
+                    if (normNew !== normOld) {
+                        current.doc.content = dict.content;
+                        if (!current.doc.isDirty && !current.isWelcomePlaceholder) {
+                            current.doc.isDirty = true;
+                        }
+                    }
+                }
                 if (typeof dict.scrollTop === 'number') current.scrollTop = dict.scrollTop;
             }
         } catch {}
@@ -970,14 +1021,17 @@ class WindowController {
 
     async saveDocument(forceSaveAs = false, targetTab = null) {
         const tab = targetTab || this.activeTab;
-        const isActive = tab.id === this.tabManager.activeTabID;
+        const expectedID = tab.id;
+        const isActive = expectedID === this.tabManager.activeTabID;
         let currentText = tab.doc.content;
         if (isActive && this.isWebReady && this.isAlive) {
             try {
                 const res = await this.win.webContents.executeJavaScript(
                     'window.JuiceApp ? window.JuiceApp.getContent() : ""'
                 );
-                if (typeof res === 'string') currentText = res;
+                if (this.tabManager.activeTabID === expectedID && typeof res === 'string') {
+                    currentText = res;
+                }
             } catch {}
         }
         tab.doc.content = currentText;
@@ -986,7 +1040,7 @@ class WindowController {
             try {
                 const savedPath = tab.doc.save(currentText, tab.doc.filePath, preferences.lineEnding);
                 tab.isWelcomePlaceholder = false;
-                this._notifySaved(tab, savedPath);
+                this._notifySaved(tab, savedPath, false);
                 return true;
             } catch (err) {
                 dialog.showErrorBox('保存失败', err.message || String(err));
@@ -1013,6 +1067,17 @@ class WindowController {
         });
         if (saveRes.canceled || !saveRes.filePath) return false;
 
+        const relocated = MediaExportUtils.relocateStagedImagesInMarkdown(
+            currentText,
+            MediaExportUtils.defaultUnsavedStagingDir(),
+            saveRes.filePath,
+            preferences.imageInsertAction,
+            preferences.imageCustomFolder,
+            preferences.encodeImagePath
+        );
+        const didRelocate = relocated !== currentText;
+        currentText = relocated;
+
         try {
             const dest = tab.doc.save(currentText, saveRes.filePath, preferences.lineEnding);
             tab.isWelcomePlaceholder = false;
@@ -1021,7 +1086,10 @@ class WindowController {
             tab.doc.startWatching(() => {
                 this._handleExternalFileChange(tabID);
             });
-            this._notifySaved(tab, dest);
+            this._notifySaved(tab, dest, false);
+            if (didRelocate && tab.id === this.tabManager.activeTabID) {
+                this.pushActiveDocumentToWeb({ restoreScroll: true });
+            }
             this.pushWorkspaceToWeb();
             return true;
         } catch (err) {
@@ -1030,14 +1098,15 @@ class WindowController {
         }
     }
 
-    _notifySaved(tab, savedPath) {
+    _notifySaved(tab, savedPath, silent = false) {
         if (tab.id === this.tabManager.activeTabID) {
             this._updateWindowTitle();
             this.callRenderer('markSaved', {
                 tabId: tab.id,
                 path: savedPath,
                 baseDir: path.dirname(savedPath),
-                title: path.basename(savedPath)
+                title: path.basename(savedPath),
+                silent
             });
         }
         this.pushTabsToWeb();
@@ -1210,24 +1279,37 @@ class WindowController {
     }
 
     async promptRenameItem(itemPath) {
+        let isDir = false;
+        try { isDir = fs.statSync(itemPath).isDirectory(); } catch {}
         const { ok, value } = await this._promptInput({
             title: '重命名',
             message: '输入新的名称：',
             defaultValue: path.basename(itemPath),
-            selectStem: !fs.statSync(itemPath).isDirectory()
+            selectStem: !isDir
         });
         if (!ok) return;
+        await this.snapshotActiveTab();
         try {
             const renamed = WorkspaceModel.renameItem(itemPath, value);
-            const existingTab = this.tabManager.tabForFilePath(itemPath);
-            if (existingTab) {
-                try { existingTab.doc.load(renamed); } catch {}
-                this.pushTabsToWeb();
-                if (existingTab.id === this.tabManager.activeTabID) {
-                    this.pushActiveDocumentToWeb({ restoreScroll: true });
+            const affected = this.tabManager.remapPaths(itemPath, renamed);
+            for (const tab of affected) {
+                const tabID = tab.id;
+                tab.doc.startWatching(() => {
+                    this._handleExternalFileChange(tabID);
+                });
+                if (tab.id === this.tabManager.activeTabID && tab.doc.filePath) {
+                    this._updateWindowTitle();
+                    this.callRenderer('updateDocumentMeta', {
+                        tabId: tab.id,
+                        path: tab.doc.filePath,
+                        baseDir: path.dirname(tab.doc.filePath),
+                        title: path.basename(tab.doc.filePath)
+                    });
                 }
             }
+            this.pushTabsToWeb();
             this.pushWorkspaceToWeb();
+            this.scheduleSessionSave();
         } catch (err) {
             dialog.showErrorBox('重命名失败', err.message || String(err));
         }
@@ -1275,6 +1357,8 @@ class WindowController {
                 return;
             }
             this.openFile(local, anchorPart);
+        } else if (BLOCKED_EXECUTABLE_EXTENSIONS.has(ext)) {
+            this.execEditorCommand('showToast', '出于安全限制，已阻止直接运行本地可执行程序');
         } else {
             shell.openPath(local);
         }
@@ -1300,7 +1384,15 @@ class WindowController {
             if (WorkspaceModel.markdownExtensions.has(ext)) {
                 this.openFile(p);
             } else if (IMAGE_EXTENSIONS.has(ext)) {
-                const baseDir = this.activeTab.doc.baseDirectoryPath || this.workspace.rootPath || '';
+                if (!this.activeTab.doc.filePath) {
+                    const posixAbs = path.resolve(p).split(path.sep).join('/');
+                    this.execEditorCommand('insertImage', {
+                        alt: path.basename(p, path.extname(p)),
+                        src: MediaExportUtils.formatAssetPath(posixAbs, preferences.encodeImagePath)
+                    });
+                    continue;
+                }
+                const baseDir = this.activeTab.doc.baseDirectoryPath;
                 try {
                     const rel = MediaExportUtils.copyOrReferenceImage(
                         p,
@@ -1459,11 +1551,7 @@ class WindowController {
             if (typeof ak.includeContext === 'boolean') preferences.askIncludeContext = ak.includeContext;
         }
 
-        this.pushSettingsToWeb();
-        this.callRenderer(
-            'applyPreferences',
-            preferences.toDictionary(secretStore, translationService, nativeTheme.shouldUseDarkColors)
-        );
+        broadcastPreferencesToAllWindows();
         this.execEditorCommand('showToast', '设置已保存');
     }
 
@@ -1637,8 +1725,12 @@ class WindowController {
             this.sessionStore.clear();
             return;
         }
-        const snapshot = SessionStore.buildSnapshot(this.tabManager, this.discardedUntitledIDs);
-        this.sessionStore.save(snapshot);
+        if (controllers.size > 1) {
+            saveUnifiedSession();
+        } else {
+            const snapshot = SessionStore.buildSnapshot(this.tabManager, this.discardedUntitledIDs);
+            this.sessionStore.save(snapshot);
+        }
     }
 
     restoreSessionOrFallback(additionalFilePath = null) {
@@ -1711,7 +1803,7 @@ class WindowController {
         else this.pendingLoads.push(run);
     }
 
-    // ==================== Auto Save (v2.0) ====================
+    // ==================== Auto Save (v2.0 / hardened v2.1) ====================
     scheduleAutoSaveIfNeeded() {
         clearTimeout(this._autoSaveTimer);
         if (!preferences.autoSave) return;
@@ -1727,20 +1819,34 @@ class WindowController {
         clearTimeout(this._autoSaveTimer);
         this._autoSaveTimer = null;
         if (!preferences.autoSave) return;
+
+        // Flush any dirty non-active file-backed tabs immediately
+        const activeID = this.tabManager.activeTabID;
+        for (const tab of this.tabManager.tabs) {
+            if (tab.id === activeID || !tab.doc.isDirty || !tab.doc.filePath) continue;
+            try {
+                const savedPath = tab.doc.save(tab.doc.content, tab.doc.filePath, preferences.lineEnding);
+                this._notifySaved(tab, savedPath, true);
+            } catch {}
+        }
+
         const current = this.tabManager.activeTab;
         if (!current || !current.doc.isDirty || !current.doc.filePath) return;
+        const expectedID = current.id;
         if (this.isWebReady && this.isAlive) {
             try {
                 const text = await this.win.webContents.executeJavaScript(
                     'window.JuiceApp ? window.JuiceApp.getContent() : ""'
                 );
-                if (typeof text === 'string') current.doc.content = text;
+                if (this.tabManager.activeTabID === expectedID && typeof text === 'string') {
+                    current.doc.content = text;
+                }
             } catch {}
         }
         if (!this.isAlive) return;
         try {
             const savedPath = current.doc.save(current.doc.content, current.doc.filePath, preferences.lineEnding);
-            this._notifySaved(current, savedPath);
+            this._notifySaved(current, savedPath, true);
         } catch {}
     }
 
@@ -1754,11 +1860,21 @@ class WindowController {
         }
         const buf = Buffer.from(b64, 'base64');
         const ext = String(payload.ext || 'png');
-        const baseDir = this.activeTab.doc.baseDirectoryPath || this.workspace.rootPath || '';
-        if (!baseDir) {
-            this.execEditorCommand('showToast', '请先保存文档或打开文件夹以存放粘贴的图片');
+        if (!this.activeTab.doc.filePath) {
+            try {
+                const stagedPath = MediaExportUtils.saveStagedImageData(buf, ext);
+                const posix = stagedPath.split(path.sep).join('/');
+                this.execEditorCommand('insertImage', {
+                    alt: 'image',
+                    src: MediaExportUtils.formatAssetPath(posix, preferences.encodeImagePath)
+                });
+                this.execEditorCommand('showToast', '已暂存粘贴图片，首次保存文档时将自动归档至文档目录');
+            } catch (err) {
+                dialog.showErrorBox('暂存粘贴图片失败', err.message || String(err));
+            }
             return;
         }
+        const baseDir = this.activeTab.doc.baseDirectoryPath;
         const action = preferences.imageInsertAction === 'relative'
             ? 'copy_assets'
             : preferences.imageInsertAction;
@@ -1811,14 +1927,8 @@ class WindowController {
                 return;
             }
             preferences.importPortableDictionary(parsed);
-            const resolved = preferences.effectiveTheme(nativeTheme.shouldUseDarkColors);
-            this.applyWindowAppearance(resolved);
             rebuildAppMenu();
-            this.pushSettingsToWeb();
-            this.callRenderer(
-                'applyPreferences',
-                preferences.toDictionary(secretStore, translationService, nativeTheme.shouldUseDarkColors)
-            );
+            broadcastPreferencesToAllWindows();
             this.execEditorCommand('showToast', '配置已导入并生效');
         } catch (err) {
             dialog.showErrorBox('导入配置失败', err.message || String(err));
@@ -1845,19 +1955,13 @@ class WindowController {
         });
         if (res.response !== 0 || !this.isAlive) return;
         preferences.resetToDefaults();
-        const resolved = preferences.effectiveTheme(nativeTheme.shouldUseDarkColors);
-        this.applyWindowAppearance(resolved);
         rebuildAppMenu();
-        this.pushSettingsToWeb();
-        this.callRenderer(
-            'applyPreferences',
-            preferences.toDictionary(secretStore, translationService, nativeTheme.shouldUseDarkColors)
-        );
+        broadcastPreferencesToAllWindows();
         this.execEditorCommand('showToast', '已恢复默认设置（API Key 已保留）');
     }
 
     async checkForUpdates({ silentIfLatest = false, showModal = false } = {}) {
-        const currentVersion = app.getVersion() || '2.0.0';
+        const currentVersion = app.getVersion() || '2.1.0';
         const url = 'https://api.github.com/repos/cht-ux/JuiceMD/releases/latest';
         try {
             const resp = await fetch(url, {
