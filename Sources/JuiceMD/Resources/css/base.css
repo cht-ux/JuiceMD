@@ -168,22 +168,25 @@ body.is-resizing-sidebar #sidebar {
 .sidebar-search-wrap {
     position: relative;
     margin: 2px 10px 8px;
+    min-width: 0;
     flex-shrink: 0;
 }
 
 .sidebar-search-wrap .search-icon {
     position: absolute;
-    left: 8px;
+    left: 9px;
     top: 50%;
     transform: translateY(-50%);
     color: var(--muted-color);
     pointer-events: none;
 }
 
-#file-filter {
+#file-filter,
+#workspace-search-input {
     width: 100%;
+    min-width: 0;
     height: 27px;
-    padding: 0 24px 0 26px;
+    padding: 0 24px 0 27px;
     border: 1px solid var(--border-color);
     border-radius: 6px;
     background: var(--bg-color);
@@ -191,11 +194,15 @@ body.is-resizing-sidebar #sidebar {
     font-size: 12px;
     font-family: var(--font-ui);
     outline: none;
-    transition: border-color 0.14s;
+    transition: border-color 0.14s, background 0.14s;
+    -webkit-appearance: none;
+    appearance: none;
 }
 
-#file-filter:focus {
+#file-filter:focus,
+#workspace-search-input:focus {
     border-color: var(--accent-color);
+    outline: none;
 }
 
 .clear-filter-btn {
@@ -3461,16 +3468,26 @@ html.platform-win ::-webkit-scrollbar-thumb:hover {
 
 /* ==================== Workspace Full-Text Search Pane ==================== */
 .ws-search-bar {
-    display: flex;
-    align-items: center;
-    gap: 6px;
     padding: 8px 10px 6px;
+    min-width: 0;
     flex-shrink: 0;
 }
 
 .ws-search-input-wrap {
-    flex: 1;
+    width: 100%;
+    min-width: 0;
     margin: 0;
+}
+
+.ws-search-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 0 10px 7px;
+    border-bottom: 1px solid var(--border-color);
+    min-width: 0;
+    flex-shrink: 0;
 }
 
 .ws-search-opts {
@@ -3480,12 +3497,27 @@ html.platform-win ::-webkit-scrollbar-thumb:hover {
     flex-shrink: 0;
 }
 
+.ws-search-opts .find-opt-btn {
+    height: 20px;
+    padding: 0 5px;
+    font-size: 11px;
+    border-radius: 5px;
+    border: 1px solid var(--border-color);
+    background: transparent;
+}
+
+.ws-search-opts .find-opt-btn.is-active {
+    border-color: transparent;
+}
+
 .ws-search-status {
-    padding: 2px 12px 6px;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 11px;
     color: var(--muted-color);
-    border-bottom: 1px solid var(--border-color);
-    flex-shrink: 0;
 }
 
 .ws-search-results {
@@ -4339,6 +4371,34 @@ html.has-liquid-glass .sidebar-search-wrap {
     margin: 2px 8px 8px;
 }
 
+html.has-liquid-glass .ws-search-bar {
+    padding: 2px 8px 6px;
+}
+
+html.has-liquid-glass .ws-search-input-wrap {
+    margin: 0;
+}
+
+html.has-liquid-glass .ws-search-meta {
+    padding: 0 8px 7px;
+    border-bottom-color: var(--glass-outer-ring);
+}
+
+html.has-liquid-glass .ws-search-opts .find-opt-btn {
+    border-color: var(--glass-outer-ring);
+    background: var(--glass-input-bg);
+}
+
+html.has-liquid-glass .ws-search-opts .find-opt-btn.is-active {
+    background: var(--accent-soft);
+    border-color: transparent;
+}
+
+html.has-liquid-glass .ann-toolbar {
+    padding: 6px 8px;
+    border-bottom-color: var(--glass-outer-ring);
+}
+
 html.has-liquid-glass #file-filter,
 html.has-liquid-glass #workspace-search-input {
     border-radius: 999px;
@@ -4978,15 +5038,19 @@ mark.juice-annotation.ann-flash {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 8px 10px 6px;
+    gap: 4px;
+    padding: 6px 8px;
     border-bottom: 1px solid var(--border-color);
+    min-width: 0;
     flex-shrink: 0;
 }
 
 .ann-filters {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
+    min-width: 0;
+    flex-wrap: nowrap;
 }
 
 .ann-filter-btn {
@@ -4994,9 +5058,11 @@ mark.juice-annotation.ann-flash {
     border: 1px solid var(--border-color);
     background: transparent;
     color: var(--muted-color);
-    font-size: 11px;
-    padding: 2px 7px;
+    font-size: 10.5px;
+    padding: 2px 6px;
     border-radius: 999px;
+    white-space: nowrap;
+    flex-shrink: 0;
     cursor: pointer;
 }
 
@@ -5008,8 +5074,9 @@ mark.juice-annotation.ann-flash {
 
 .ann-filter-dot,
 .ann-dot {
-    width: 14px;
-    height: 14px;
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
     border-radius: 50%;
     border: 1.5px solid transparent;
     cursor: pointer;
@@ -5032,9 +5099,11 @@ mark.juice-annotation.ann-flash {
     border: 1px solid var(--border-color);
     background: transparent;
     color: var(--text-color);
-    font-size: 11px;
-    padding: 2px 8px;
+    font-size: 10.5px;
+    padding: 2px 6px;
     border-radius: 6px;
+    white-space: nowrap;
+    flex-shrink: 0;
     cursor: pointer;
 }
 

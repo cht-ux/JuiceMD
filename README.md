@@ -97,7 +97,10 @@ npm run dist:arm64  # 打包 Windows ARM64 Setup.exe 与 Portable.exe
 
 ## 更新日志
 
-### v2.5.1
+### v2.5.3
+- **侧边栏「搜索」与「批注」窄屏排版修复**：
+  - `#workspace-search-input` 补齐与 `#file-filter` 一致的基础样式与 Liquid Glass 聚焦描边，消除放大镜图标重叠与系统默认粗蓝框；「搜索」栏改为上下两行紧凑排版（全宽搜索框 + 状态文字与 `Aa` / `.*` 开关），彻底解决 `180px` 最小宽度下按钮溢出。
+  - 「批注」筛选工具栏收紧间距与圆点尺寸，最小宽度下单行完整展示。
 - **无损包体精简（零功能删减，macOS Universal `7.1 MB → 4.0 MB`，缩减约 44%）**：
   - 移除 `JuiceMD.app/Contents/Resources/` 中与 `WebResources` 完全重复的 `JuiceMD_JuiceMD.bundle`（节省 `1.3 MB`）。
   - Release 构建新增 `-Xlinker -dead_strip`，签名前对 `JuiceMD` 与 `JuiceMDQuickLook` 执行 `strip -x -S`（主二进制 `3.4 MB → 2.2 MB`）。

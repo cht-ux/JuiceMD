@@ -205,7 +205,7 @@ class WindowsUpdater {
 
     async checkForUpdates() {
         if (this.isBusy) return { ok: false, message: '正在下载或准备更新，请稍候' };
-        const currentVersion = (this.app.getVersion && this.app.getVersion()) || '2.5.1';
+        const currentVersion = (this.app.getVersion && this.app.getVersion()) || '2.5.3';
         this._emit({ phase: 'checking', currentVersion });
 
         try {
@@ -449,7 +449,7 @@ class WindowsUpdater {
         if (!this.pendingInstall) return;
         this._emit({
             phase: 'installing',
-            currentVersion: (this.app.getVersion && this.app.getVersion()) || '2.5.1',
+            currentVersion: (this.app.getVersion && this.app.getVersion()) || '2.5.3',
             latestVersion: this.pendingInstall.latestVersion,
             progress: 100
         });
@@ -460,7 +460,7 @@ class WindowsUpdater {
         if (!this.pendingInstall) return;
         this._emit({
             phase: 'readyToRestart',
-            currentVersion: (this.app.getVersion && this.app.getVersion()) || '2.5.1',
+            currentVersion: (this.app.getVersion && this.app.getVersion()) || '2.5.3',
             latestVersion: this.pendingInstall.latestVersion,
             progress: 100
         });

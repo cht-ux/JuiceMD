@@ -1595,7 +1595,7 @@
         const dispatch = () => {
             const reqId = String(++state.wsSearchRequestId);
             if (!query) {
-                if (el.wsSearchStatus) el.wsSearchStatus.textContent = '输入关键词搜索当前文件夹内 Markdown 文档';
+                if (el.wsSearchStatus) el.wsSearchStatus.textContent = '输入关键词搜索文档';
                 if (el.wsSearchResults) el.wsSearchResults.innerHTML = '';
                 return;
             }
@@ -1637,7 +1637,7 @@
             return;
         }
         if (!res.query) {
-            el.wsSearchStatus.textContent = '输入关键词搜索当前文件夹内 Markdown 文档';
+            el.wsSearchStatus.textContent = '输入关键词搜索文档';
             el.wsSearchResults.innerHTML = '';
             return;
         }
@@ -1658,7 +1658,7 @@
         }
 
         const truncMark = res.truncated ? '+' : '';
-        el.wsSearchStatus.textContent = `${res.totalMatches || 0}${truncMark} 处匹配（${res.totalFiles || results.length} 个文件）`;
+        el.wsSearchStatus.textContent = `${res.totalMatches || 0}${truncMark} 处 · ${res.totalFiles || results.length} 文件`;
         el.wsSearchResults.innerHTML = '';
 
         const esc = global.CarbonMarkdown.escapeHtml;

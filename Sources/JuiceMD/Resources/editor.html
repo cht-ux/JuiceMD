@@ -78,15 +78,17 @@
                 <div class="ws-search-bar">
                     <div class="sidebar-search-wrap ws-search-input-wrap">
                         <svg class="search-icon" width="13" height="13" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.8" stroke="currentColor" stroke-width="1.3"/><path d="M10.7 10.7L14 14" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
-                        <input id="workspace-search-input" type="text" placeholder="在文件夹中搜索内容 (⌘⇧F)..." autocomplete="off" spellcheck="false">
+                        <input id="workspace-search-input" type="text" placeholder="全文搜索..." title="在文件夹中搜索内容 (⌘⇧F)" autocomplete="off" spellcheck="false">
                         <button type="button" id="btn-clear-ws-search" class="clear-filter-btn hidden" title="清除">×</button>
                     </div>
+                </div>
+                <div class="ws-search-meta">
+                    <span id="ws-search-status" class="ws-search-status">输入关键词搜索文档</span>
                     <div class="ws-search-opts">
                         <button type="button" id="btn-ws-case" class="find-opt-btn" title="区分大小写">Aa</button>
                         <button type="button" id="btn-ws-regex" class="find-opt-btn" title="正则表达式">.*</button>
                     </div>
                 </div>
-                <div id="ws-search-status" class="ws-search-status">输入关键词搜索当前文件夹内 Markdown 文档</div>
                 <div id="ws-search-results" class="sidebar-scroll ws-search-results"></div>
             </div>
 
