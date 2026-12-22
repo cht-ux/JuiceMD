@@ -44,7 +44,7 @@ final class AppUpdater: NSObject {
     }
 
     var currentVersion: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.5.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.5.1"
     }
 
     private func emitState(_ state: [String: Any]) {

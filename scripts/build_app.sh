@@ -29,6 +29,7 @@ COMMON_SPM_FLAGS=(
     --security-path "$CACHE_BASE/spm/security"
     --manifest-cache local
     -Xswiftc -module-cache-path -Xswiftc "$CACHE_BASE/modcache"
+    -Xlinker -dead_strip
 )
 
 if [[ "$ARCH_MODE" == "universal" ]]; then
@@ -49,6 +50,68 @@ echo "==> Generating macOS app icon (.icns)..."
 mkdir -p "$DIST_DIR"
 rm -rf "$DIST_DIR/AppIcon.iconset"
 swift -module-cache-path "$CACHE_BASE/modcache" "$ROOT_DIR/scripts/generate_icon.swift" "$DIST_DIR/AppIcon.icns"
+python3 - "$DIST_DIR/AppIcon.icns" << 'PYEOF'
+import struct, sys, zlib
+
+path = sys.argv[1]
+data = open(path, 'rb').read()
+if data[:4] != b'icns':
+    sys.exit(0)
+
+def recompress_png(png: bytes) -> bytes:
+    if png[:8] != b'\x89PNG\r\n\x1a\n':
+        return png
+    pos = 8
+    chunks = []
+    idat = bytearray()
+    idat_insert_idx = None
+    while pos + 8 <= len(png):
+        length = struct.unpack('>I', png[pos:pos+4])[0]
+        ctype = png[pos+4:pos+8]
+        payload = png[pos+8:pos+8+length]
+        crc = png[pos+8+length:pos+12+length]
+        if ctype == b'IDAT':
+            if idat_insert_idx is None:
+                idat_insert_idx = len(chunks)
+            idat.extend(payload)
+        else:
+            chunks.append((ctype, payload, crc))
+        pos += 12 + length
+    if idat_insert_idx is None or not idat:
+        return png
+    try:
+        repacked = zlib.compress(zlib.decompress(bytes(idat)), 9)
+    except zlib.error:
+        return png
+    if len(repacked) >= len(idat):
+        return png
+    new_crc = struct.pack('>I', zlib.crc32(b'IDAT' + repacked) & 0xffffffff)
+    chunks.insert(idat_insert_idx, (b'IDAT', repacked, new_crc))
+    out = bytearray(b'\x89PNG\r\n\x1a\n')
+    for ctype, payload, crc in chunks:
+        out.extend(struct.pack('>I', len(payload)))
+        out.extend(ctype)
+        out.extend(payload)
+        out.extend(crc)
+    return bytes(out)
+
+body = bytearray()
+off = 8
+while off + 8 <= len(data):
+    tag = data[off:off+4]
+    size = struct.unpack('>I', data[off+4:off+8])[0]
+    payload = recompress_png(data[off+8:off+size])
+    body.extend(tag)
+    body.extend(struct.pack('>I', 8 + len(payload)))
+    body.extend(payload)
+    off += size
+
+out = b'icns' + struct.pack('>I', 8 + len(body)) + bytes(body)
+if len(out) < len(data):
+    with open(path, 'wb') as f:
+        f.write(out)
+    print(f"Losslessly recompressed AppIcon.icns: {len(data)} -> {len(out)} bytes (-{len(data) - len(out)} bytes)")
+PYEOF
 
 echo "==> Assembling ${APP_NAME}.app bundle..."
 rm -rf "$APP_DIR"
@@ -56,15 +119,23 @@ mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 
 cp "$BIN_PATH" "$MACOS_DIR/${APP_NAME}"
 chmod +x "$MACOS_DIR/${APP_NAME}"
+strip -x -S "$MACOS_DIR/${APP_NAME}"
 cp "$DIST_DIR/AppIcon.icns" "$RESOURCES_DIR/AppIcon.icns"
 rm -f "$DIST_DIR/AppIcon.icns"
 
-# Copy SwiftPM resource bundle AND direct web resources so lookup always succeeds
-BUNDLE_SRC="$(dirname "$BIN_PATH")/${APP_NAME}_${APP_NAME}.bundle"
-if [[ -d "$BUNDLE_SRC" ]]; then
-    cp -R "$BUNDLE_SRC" "$RESOURCES_DIR/"
-fi
+# Copy direct WebResources only (ResourceLocator resolves WebResources first, avoiding a duplicate 1.3 MB SwiftPM .bundle copy)
 cp -R "$ROOT_DIR/Sources/JuiceMD/Resources" "$RESOURCES_DIR/WebResources"
+ESBUILD_BIN="$ROOT_DIR/editor-src/node_modules/.bin/esbuild"
+if [[ -x "$ESBUILD_BIN" ]]; then
+    echo "==> Minifying bundled WebResources JS/CSS (whitespace + syntax)..."
+    for f in "$RESOURCES_DIR/WebResources/js"/*.js; do
+        [[ "$(basename "$f")" == "cm6-editor.bundle.js" ]] && continue
+        "$ESBUILD_BIN" --loader=js --minify-whitespace --minify-syntax < "$f" > "${f}.tmp" && mv "${f}.tmp" "$f"
+    done
+    for f in "$RESOURCES_DIR/WebResources/css"/*.css; do
+        "$ESBUILD_BIN" --loader=css --minify-whitespace --minify-syntax < "$f" > "${f}.tmp" && mv "${f}.tmp" "$f"
+    done
+fi
 if [[ -d "$ROOT_DIR/Samples" ]]; then
     cp -R "$ROOT_DIR/Samples" "$RESOURCES_DIR/Samples"
 fi
@@ -116,12 +187,17 @@ if [[ -d "$QL_SRC" ]]; then
         build_ql_arch "$ARCH_MODE" "$QL_MACOS/JuiceMDQuickLook"
     fi
     chmod +x "$QL_MACOS/JuiceMDQuickLook"
+    strip -x -S "$QL_MACOS/JuiceMDQuickLook"
     rm -rf "$QL_TMP"
 
     cp "$QL_SRC/Info.plist" "$QL_APPEX/Contents/Info.plist"
     sed -i '' "s/__VERSION__/${VERSION}/g" "$QL_APPEX/Contents/Info.plist"
     for js_file in syntax-highlight.js math-renderer.js mermaid-renderer.js markdown-parser.js; do
-        cp "$ROOT_DIR/Sources/JuiceMD/Resources/js/$js_file" "$QL_JS_DIR/$js_file"
+        if [[ -x "$ESBUILD_BIN" ]]; then
+            "$ESBUILD_BIN" --loader=js --minify-whitespace --minify-syntax < "$ROOT_DIR/Sources/JuiceMD/Resources/js/$js_file" > "$QL_JS_DIR/$js_file"
+        else
+            cp "$ROOT_DIR/Sources/JuiceMD/Resources/js/$js_file" "$QL_JS_DIR/$js_file"
+        fi
     done
 fi
 

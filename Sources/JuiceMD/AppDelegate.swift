@@ -235,7 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #else
         let archLabel = "Intel 原生版"
         #endif
-        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.5.0"
+        let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.5.1"
         alert.informativeText = "版本 \(version) (\(archLabel))\n\n受 Typora 启发的轻量原生桌面 Markdown 阅读与写作应用。\n支持原生毛玻璃侧边栏、原生右键菜单、独立设置窗口、左右分屏、juice CLI 管道、访达 Quick Look 预览、实时渲染、多标签页、双语对照翻译、AI 问答及 PDF/HTML 导出。"
         alert.addButton(withTitle: "好")
         alert.runModal()

@@ -97,6 +97,14 @@ npm run dist:arm64  # 打包 Windows ARM64 Setup.exe 与 Portable.exe
 
 ## 更新日志
 
+### v2.5.1
+- **无损包体精简（零功能删减，macOS Universal `7.1 MB → 4.0 MB`，缩减约 44%）**：
+  - 移除 `JuiceMD.app/Contents/Resources/` 中与 `WebResources` 完全重复的 `JuiceMD_JuiceMD.bundle`（节省 `1.3 MB`）。
+  - Release 构建新增 `-Xlinker -dead_strip`，签名前对 `JuiceMD` 与 `JuiceMDQuickLook` 执行 `strip -x -S`（主二进制 `3.4 MB → 2.2 MB`）。
+  - `AppIcon.icns` 内嵌 PNG 的 `IDAT` 数据块按 zlib level 9 无损重压（`776 KB → 426 KB`，像素完全一致）。
+  - 构建期对拷贝进 `.app` 与 `.appex` 的非 bundle JS/CSS 执行 `--minify-whitespace --minify-syntax` 压缩（保留源码可读性，`WebResources` `1.3 MB → 1.1 MB`，`.appex` `352 KB → 268 KB`）。
+- **Windows 打包压缩优化**：`windows/package.json` 启用 `compression: "maximum"` 以进一步减小安装包体积。
+
 ### v2.5.0
 - **应用内一键下载、校验并重启更新（双端）**：
   - 检测到 GitHub Releases 新版本后，无需跳转浏览器，在设置窗口（或菜单栏「检查更新…」弹窗）直接点击「立即更新并重启」，显示下载进度条与百分比，并在后台完成 HTTPS 域名白名单、重定向校验及 `.sha256` 完整性校验。
