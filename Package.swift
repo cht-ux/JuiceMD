@@ -15,7 +15,8 @@ let package = Package(
             name: "JuiceMDCore",
             path: "Sources/JuiceMDCore",
             linkerSettings: [
-                .linkedFramework("AppKit")
+                .linkedFramework("AppKit"),
+                .linkedFramework("PDFKit")
             ]
         ),
         .executableTarget(

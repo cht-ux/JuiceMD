@@ -1,6 +1,8 @@
 import JuiceMDCore
 import Foundation
 import JavaScriptCore
+import PDFKit
+import CoreGraphics
 import XCTest
 
 final class JuiceMDTests: XCTestCase {
@@ -766,5 +768,154 @@ final class JuiceMDTests: XCTestCase {
         """)?.toDictionary()
         XCTAssertEqual(result?["untouched"] as? String, rawDoc)
         XCTAssertEqual(result?["dirtyBefore"] as? Bool, false)
+    }
+
+    func testAnnotationStoreCRUDRemapAndMarkdownExport() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("juicemd-ann-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let fileURL = dir.appendingPathComponent("annotations.json")
+        let store = AnnotationStore(fileURL: fileURL)
+        let docPath = dir.appendingPathComponent("notes/guide.md").path
+
+        let ann = DocumentAnnotation(
+            id: "a1",
+            docKey: docPath,
+            quote: "Incremental AST editing",
+            prefix: "Use ",
+            suffix: " for speed",
+            color: "green",
+            note: "Core Phase 2 improvement"
+        )
+        store.upsert(ann)
+        XCTAssertEqual(store.annotations(for: docPath).count, 1)
+
+        // Persists across reload
+        let reloaded = AnnotationStore(fileURL: fileURL)
+        XCTAssertEqual(reloaded.annotations(for: docPath).first?.note, "Core Phase 2 improvement")
+        XCTAssertEqual(reloaded.annotations(for: docPath).first?.color, "green")
+
+        // Rename remaps annotations without losing data
+        let newFolder = dir.appendingPathComponent("notes-renamed").path
+        reloaded.remapPaths(from: dir.appendingPathComponent("notes").path, to: newFolder)
+        XCTAssertTrue(reloaded.annotations(for: docPath).isEmpty)
+        let movedKey = "\(newFolder)/guide.md"
+        XCTAssertEqual(reloaded.annotations(for: movedKey).count, 1)
+
+        // Export Markdown
+        let md = AnnotationStore.exportMarkdown(docTitle: "guide.md", annotations: reloaded.annotations(for: movedKey))
+        XCTAssertTrue(md.contains("# 《guide.md》阅读批注"))
+        XCTAssertTrue(md.contains("> Incremental AST editing"))
+        XCTAssertTrue(md.contains("**批注**：Core Phase 2 improvement"))
+
+        // Delete cleans up
+        let afterDelete = reloaded.delete(id: "a1", docKey: movedKey)
+        XCTAssertTrue(afterDelete.isEmpty)
+    }
+
+    func testPDFOutlineBuilderHierarchyAndRealPDFInjection() throws {
+        let headings = PDFOutlineBuilder.parseHeadings(from: [
+            ["level": 1, "text": "Introduction"],
+            ["level": 2, "text": "Background"],
+            ["level": 3, "text": "History"],
+            ["level": 2, "text": "Goals"],
+            ["level": 1, "text": "Conclusion"]
+        ])
+        XCTAssertEqual(headings.count, 5)
+        let parents = PDFOutlineBuilder.computeParentIndices(for: headings)
+        XCTAssertEqual(parents, [nil, 0, 1, 0, nil])
+
+        // Render a tiny real 1-page PDF containing the heading strings and verify PDFOutline injection
+        let pdfURL = FileManager.default.temporaryDirectory.appendingPathComponent("juicemd-outline-\(UUID().uuidString).pdf")
+        defer { try? FileManager.default.removeItem(at: pdfURL) }
+
+        var mediaBox = CGRect(x: 0, y: 0, width: 612, height: 792)
+        guard let consumer = CGDataConsumer(url: pdfURL as CFURL),
+              let ctx = CGContext(consumer: consumer, mediaBox: &mediaBox, nil) else {
+            XCTFail("Failed to create PDF context")
+            return
+        }
+        ctx.beginPDFPage(nil)
+        ctx.endPDFPage()
+        ctx.closePDF()
+
+        let _ = PDFOutlineBuilder.injectOutline(into: pdfURL, headings: headings)
+        guard let pdfDoc = PDFDocument(url: pdfURL), let root = pdfDoc.outlineRoot else {
+            XCTFail("Expected PDFOutline root after injection")
+            return
+        }
+        XCTAssertEqual(root.numberOfChildren, 2)
+        let intro = root.child(at: 0)
+        XCTAssertEqual(intro?.label, "Introduction")
+        XCTAssertEqual(intro?.numberOfChildren, 2)
+        XCTAssertEqual(intro?.child(at: 0)?.label, "Background")
+        XCTAssertEqual(intro?.child(at: 0)?.child(at: 0)?.label, "History")
+        XCTAssertEqual(intro?.child(at: 1)?.label, "Goals")
+        XCTAssertEqual(root.child(at: 1)?.label, "Conclusion")
+    }
+
+    func testUpdateHelperValidationSelectionAndApplyScriptSwap() throws {
+        // URL allowlist
+        XCTAssertTrue(UpdateHelper.isAllowedDownloadURL(URL(string: "https://github.com/cht-ux/JuiceMD/releases/download/v2.4.0/JuiceMD-2.4.0-macOS-universal.dmg")!))
+        XCTAssertTrue(UpdateHelper.isAllowedDownloadURL(URL(string: "https://objects.githubusercontent.com/some/path")!))
+        XCTAssertTrue(UpdateHelper.isAllowedDownloadURL(URL(string: "https://release-assets.githubusercontent.com/some/path")!))
+        XCTAssertFalse(UpdateHelper.isAllowedDownloadURL(URL(string: "http://github.com/cht-ux/JuiceMD/releases/download/v2.4.0/x.dmg")!))
+        XCTAssertFalse(UpdateHelper.isAllowedDownloadURL(URL(string: "https://evilgithubusercontent.com/x.dmg")!))
+        XCTAssertFalse(UpdateHelper.isAllowedDownloadURL(URL(string: "https://example.com/x.dmg")!))
+
+        // SHA-256 parsing
+        let goodHash = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"
+        let multiLine = """
+        0000000000000000000000000000000000000000000000000000000000000000  other.dmg
+        \(goodHash.uppercased()) *JuiceMD-2.4.0-macOS-universal.dmg
+        """
+        XCTAssertEqual(UpdateHelper.parseSHA256ChecksumFile(multiLine, expectedFileName: "JuiceMD-2.4.0-macOS-universal.dmg"), goodHash)
+        XCTAssertNil(UpdateHelper.parseSHA256ChecksumFile("not-a-hash  file.dmg"))
+
+        // Asset selection requires matching .sha256 on trusted HTTPS host
+        let assets: [[String: Any]] = [
+            ["name": "JuiceMD-2.4.0-macOS-universal.dmg", "browser_download_url": "https://github.com/cht-ux/JuiceMD/releases/download/v2.4.0/JuiceMD-2.4.0-macOS-universal.dmg", "size": 123456],
+            ["name": "JuiceMD-2.4.0-macOS-universal.dmg.sha256", "browser_download_url": "https://github.com/cht-ux/JuiceMD/releases/download/v2.4.0/JuiceMD-2.4.0-macOS-universal.dmg.sha256", "size": 96],
+            ["name": "JuiceMD-2.4.0-Windows-x64-Setup.exe", "browser_download_url": "https://github.com/cht-ux/JuiceMD/releases/download/v2.4.0/JuiceMD-2.4.0-Windows-x64-Setup.exe", "size": 999]
+        ]
+        let pair = UpdateHelper.selectMacAsset(from: assets)
+        XCTAssertEqual(pair?.assetName, "JuiceMD-2.4.0-macOS-universal.dmg")
+        XCTAssertEqual(pair?.sha256Name, "JuiceMD-2.4.0-macOS-universal.dmg.sha256")
+        XCTAssertNil(UpdateHelper.selectMacAsset(from: [assets[0]]))
+
+        // Installability guards
+        XCTAssertEqual(
+            UpdateHelper.evaluateInstallability(bundleURL: URL(fileURLWithPath: "/Volumes/JuiceMD/JuiceMD.app")),
+            .unsupported(reason: "当前正在磁盘映像 (.dmg) 内运行，请先拖入「应用程序」文件夹后再更新。")
+        )
+
+        // End-to-end atomic swap test with fake .app bundle (spaces in path, relaunch disabled)
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("juicemd update test \(UUID().uuidString)")
+        let stageDir = root.appendingPathComponent("stage")
+        let targetApp = root.appendingPathComponent("JuiceMD.app")
+        let stagedApp = stageDir.appendingPathComponent("JuiceMD.app")
+        let scriptURL = stageDir.appendingPathComponent("apply.sh")
+        defer { try? fm.removeItem(at: root) }
+
+        try fm.createDirectory(at: targetApp.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: stagedApp.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+        try "2.3.0".write(to: targetApp.appendingPathComponent("Contents/version.txt"), atomically: true, encoding: .utf8)
+        try "2.4.0".write(to: stagedApp.appendingPathComponent("Contents/version.txt"), atomically: true, encoding: .utf8)
+
+        let script = UpdateHelper.buildMacApplyScript(relaunch: false)
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        // PID 999999 is not running so script proceeds immediately without waiting.
+        proc.arguments = [scriptURL.path, "999999", stagedApp.path, targetApp.path, stageDir.path]
+        try proc.run()
+        proc.waitUntilExit()
+        XCTAssertEqual(proc.terminationStatus, 0)
+        XCTAssertEqual(try String(contentsOf: targetApp.appendingPathComponent("Contents/version.txt"), encoding: .utf8), "2.4.0")
+        XCTAssertFalse(fm.fileExists(atPath: stageDir.path))
     }
 }

@@ -32,8 +32,12 @@ const {
 const { Preferences } = require('./preferences');
 const { SecretStore } = require('./secret-store');
 const { TranslationService } = require('./translation-service');
+const { AnnotationStore } = require('./annotation-store');
+const { WindowsUpdater } = require('./updater');
 const { buildApplicationMenu } = require('./menu-builder');
 const { SettingsWindowController } = require('./settings-window');
+
+const annotationStore = new AnnotationStore();
 
 const USE_MICA = isWindows11MicaSupported(process.platform, os.release());
 
@@ -168,6 +172,7 @@ function extractCliInputs(argv, cwd = process.cwd()) {
 let preferences;
 let secretStore;
 let translationService;
+let updater = null;
 let settingsWindowController = null;
 const controllers = new Set();
 const controllersByWebContentsId = new Map();
@@ -190,6 +195,7 @@ function openSettingsWindow(tab = 'general') {
             preferences,
             secretStore,
             translationService,
+            updater,
             resourceLocator: ResourceLocator,
             themeWindowStyle,
             useMica: USE_MICA,
@@ -322,7 +328,7 @@ function rebuildAppMenu() {
 function showAboutDialog() {
     const parent = getActiveController()?.win;
     const archLabel = process.arch === 'arm64' ? 'Windows ARM64 原生版' : 'Windows x64 原生版';
-    const version = app.getVersion() || '2.3.0';
+    const version = app.getVersion() || '2.5.0';
     dialog.showMessageBox(parent || undefined, {
         type: 'info',
         title: '关于 JuiceMD',
@@ -528,6 +534,8 @@ class WindowController {
                         this.saveSessionNow();
                         this.isForceClosing = true;
                         this.win.close();
+                    } else if (!proceed && updater) {
+                        updater.notifyQuitCancelled();
                     }
                 });
         });
@@ -900,6 +908,46 @@ class WindowController {
                 translationService.cache.clear();
                 this.pushSettingsToWeb();
                 this.execEditorCommand('showToast', '已清空本地译文缓存');
+                break;
+            case 'checkLocalProviders':
+                translationService.checkLocalProviders().then((info) => {
+                    this.callRenderer('receiveLocalProviders', info);
+                });
+                break;
+            case 'getAnnotations':
+                if (payload.docKey) {
+                    this.callRenderer('receiveAnnotations', {
+                        docKey: payload.docKey,
+                        annotations: annotationStore.annotations(payload.docKey)
+                    });
+                }
+                break;
+            case 'saveAnnotation':
+                if (payload.docKey && payload.quote) {
+                    const updated = annotationStore.upsert(payload);
+                    this.callRenderer('receiveAnnotations', {
+                        docKey: payload.docKey,
+                        annotations: updated
+                    });
+                }
+                break;
+            case 'deleteAnnotation':
+                if (payload.id && payload.docKey) {
+                    const updated = annotationStore.delete(payload.id, payload.docKey);
+                    this.callRenderer('receiveAnnotations', {
+                        docKey: payload.docKey,
+                        annotations: updated
+                    });
+                }
+                break;
+            case 'exportAnnotationsTab': {
+                const tab = this.tabManager.newUntitledTab(payload.content || '', false);
+                tab.doc.customTitle = payload.title || '阅读批注.md';
+                this.pushActiveDocumentToWeb();
+                break;
+            }
+            case 'peekLocalMarkdown':
+                this._handlePeekLocalMarkdown(payload);
                 break;
             case 'translateSelection':
                 this.handleTranslateSelection(payload);
@@ -1409,6 +1457,7 @@ class WindowController {
             if (!this.isAlive) return;
             const pdfBuffer = await this.win.webContents.printToPDF({
                 printBackground: true,
+                generateDocumentOutline: true,
                 pageSize: preferences.pdfPageSize,
                 margins: {
                     top: marginInches,
@@ -1418,7 +1467,7 @@ class WindowController {
                 }
             });
             fs.writeFileSync(res.filePath, pdfBuffer);
-            this.execEditorCommand('showToast', '已导出 PDF');
+            this.execEditorCommand('showToast', '已导出 PDF（含目录书签）');
         } catch (err) {
             dialog.showErrorBox('导出 PDF 失败', err.message || String(err));
         } finally {
@@ -1565,6 +1614,7 @@ class WindowController {
         await this.snapshotActiveTab();
         try {
             const renamed = WorkspaceModel.renameItem(itemPath, value);
+            annotationStore.remapPaths(itemPath, renamed);
             const affected = this.tabManager.remapPaths(itemPath, renamed);
             for (const tab of affected) {
                 const tabID = tab.id;
@@ -1604,6 +1654,87 @@ class WindowController {
     }
 
     // ==================== Links & Drag-and-Drop ====================
+    _handlePeekLocalMarkdown(payload) {
+        const reqId = String(payload.requestId || '');
+        const rawHref = String(payload.href || '');
+        const baseDir = String(payload.baseDir || this.activeTab.doc.baseDirectoryPath || '');
+        const send = (obj) => this.callRenderer('receiveLocalLinkPeek', obj);
+
+        const cleanHref = rawHref.split('#')[0].split('?')[0];
+        let decoded = cleanHref;
+        try { decoded = decodeURIComponent(cleanHref); } catch {}
+        if (!decoded) {
+            send({ requestId: reqId, ok: false, title: rawHref, message: '未找到对应的本地文档' });
+            return;
+        }
+        const resolved = DocumentModel.resolveLocalAssetURL(decoded, baseDir);
+        if (!resolved || !fs.existsSync(resolved)) {
+            send({ requestId: reqId, ok: false, title: rawHref, message: '未找到对应的本地文档' });
+            return;
+        }
+        const targetPath = path.normalize(resolved);
+        const ext = path.extname(targetPath).toLowerCase().replace(/^\./, '');
+        const allowedExts = new Set(['md', 'markdown', 'mdown', 'mkd', 'mkdn', 'mdwn', 'mdx', 'txt']);
+        if (!allowedExts.has(ext)) {
+            send({ requestId: reqId, ok: false, title: path.basename(targetPath), message: '仅支持预览 Markdown / 纯文本文件' });
+            return;
+        }
+
+        let realTarget;
+        try {
+            realTarget = fs.realpathSync(targetPath);
+        } catch {
+            send({ requestId: reqId, ok: false, title: path.basename(targetPath), message: '未找到对应的本地文档' });
+            return;
+        }
+        const realExt = path.extname(realTarget).toLowerCase().replace(/^\./, '');
+        if (!allowedExts.has(realExt)) {
+            send({ requestId: reqId, ok: false, title: path.basename(realTarget), message: '目标文件不是允许预览的 Markdown / 纯文本类型' });
+            return;
+        }
+        const roots = [this.workspace.rootPath, baseDir].filter(Boolean).map((r) => {
+            try { return normalizePathForCompare(fs.realpathSync(r)); } catch { return ''; }
+        }).filter(Boolean);
+        const cmpTarget = normalizePathForCompare(realTarget);
+        const allowed = roots.some(root => cmpTarget === root || cmpTarget.startsWith(root.endsWith(path.sep) ? root : root + path.sep));
+        if (!allowed) {
+            send({ requestId: reqId, ok: false, title: path.basename(realTarget), message: '目标文件不在当前工作区或无法读取' });
+            return;
+        }
+
+        try {
+            const fd = fs.openSync(realTarget, 'r');
+            const buf = Buffer.alloc(16384);
+            const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+            fs.closeSync(fd);
+            const text = buf.subarray(0, bytesRead).toString('utf8');
+            const lines = text.split(/\r?\n/);
+            const headings = lines
+                .map(l => l.trim())
+                .filter(l => /^#{1,6}\s+/.test(l))
+                .map(l => l.replace(/^#{1,6}\s+/, '').trim())
+                .filter(Boolean);
+            const excerpt = lines
+                .map(l => l.trim())
+                .filter(l => l && !l.startsWith('#') && !l.startsWith('```') && !l.startsWith('---'))
+                .slice(0, 4)
+                .join(' ')
+                .slice(0, 220);
+            const wordCount = text.split(/\s+/).filter(Boolean).length;
+            send({
+                requestId: reqId,
+                ok: true,
+                path: targetPath,
+                title: headings[0] || path.basename(targetPath),
+                excerpt,
+                headings: headings.slice(0, 4),
+                wordCount
+            });
+        } catch {
+            send({ requestId: reqId, ok: false, title: path.basename(targetPath), message: '读取文件失败' });
+        }
+    }
+
     handleOpenLink(href, baseDir) {
         const trimmed = String(href || '').trim();
         if (!trimmed) return;
@@ -2235,62 +2366,57 @@ class WindowController {
     }
 
     async checkForUpdates({ silentIfLatest = false, showModal = false } = {}) {
-        const currentVersion = app.getVersion() || '2.3.0';
-        const url = 'https://api.github.com/repos/cht-ux/JuiceMD/releases/latest';
-        try {
-            const resp = await fetch(url, {
-                headers: {
-                    Accept: 'application/vnd.github+json',
-                    'User-Agent': `JuiceMD/${currentVersion}`
-                },
-                signal: AbortSignal.timeout(10000)
-            });
-            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-            const json = await resp.json();
-            const tagName = String(json.tag_name || '');
-            if (!tagName) throw new Error('无效的版本响应');
-            const htmlURL = String(json.html_url || 'https://github.com/cht-ux/JuiceMD/releases');
-            const notes = String(json.body || '').slice(0, 600);
-            const hasUpdate = MediaExportUtils.isNewerVersion(tagName, currentVersion);
-            if (this.isAlive) {
-                this.callRenderer('receiveUpdateCheckResult', {
-                    ok: true,
-                    hasUpdate,
-                    currentVersion,
-                    latestVersion: tagName,
-                    url: htmlURL,
-                    notes
-                });
-            }
-            if (showModal && this.isAlive) {
-                if (hasUpdate) {
-                    const r = await dialog.showMessageBox(this.win, {
-                        type: 'info',
-                        title: '发现新版本',
-                        message: `发现新版本 ${tagName}`,
-                        detail: `当前版本为 v${currentVersion}。是否前往 GitHub Releases 页面下载最新版？`,
-                        buttons: ['前往下载', '稍后'],
-                        defaultId: 0,
-                        cancelId: 1
-                    });
-                    if (r.response === 0) shell.openExternal(htmlURL);
-                } else if (!silentIfLatest) {
-                    dialog.showMessageBox(this.win, {
-                        type: 'info',
-                        title: '检查更新',
-                        message: '已是最新版本',
-                        detail: `当前 JuiceMD v${currentVersion} 已是公开发布的最新版本。`,
-                        buttons: ['好']
-                    });
-                }
-            }
-        } catch (err) {
-            const message = (err && err.message) || '暂时无法获取最新版本信息';
+        if (!updater) return;
+        const result = await updater.checkForUpdates();
+        if (!result.ok) {
+            const message = result.message || '暂时无法获取最新版本信息';
             if (this.isAlive) {
                 this.callRenderer('receiveUpdateCheckResult', { ok: false, message });
             }
             if (showModal && this.isAlive) {
                 dialog.showErrorBox('检查更新失败', message);
+            }
+            return;
+        }
+        if (this.isAlive) {
+            this.callRenderer('receiveUpdateCheckResult', result);
+        }
+        if (showModal && this.isAlive) {
+            if (result.hasUpdate) {
+                if (result.canAutoUpdate) {
+                    const r = await dialog.showMessageBox(this.win, {
+                        type: 'info',
+                        title: '发现新版本',
+                        message: `发现新版本 ${result.latestVersion}`,
+                        detail: `当前版本为 v${result.currentVersion}。是否直接在应用内下载、校验并重启更新？`,
+                        buttons: ['立即更新并重启', '稍后'],
+                        defaultId: 0,
+                        cancelId: 1
+                    });
+                    if (r.response === 0) {
+                        openSettingsWindow('general');
+                        updater.startUpdate();
+                    }
+                } else {
+                    const r = await dialog.showMessageBox(this.win, {
+                        type: 'info',
+                        title: '发现新版本',
+                        message: `发现新版本 ${result.latestVersion}`,
+                        detail: `当前版本为 v${result.currentVersion}。${result.autoUpdateReason || '请前往 GitHub Releases 页面下载最新版。'}`,
+                        buttons: ['前往下载', '稍后'],
+                        defaultId: 0,
+                        cancelId: 1
+                    });
+                    if (r.response === 0) shell.openExternal(result.url);
+                }
+            } else if (!silentIfLatest) {
+                dialog.showMessageBox(this.win, {
+                    type: 'info',
+                    title: '检查更新',
+                    message: '已是最新版本',
+                    detail: `当前 JuiceMD v${result.currentVersion} 已是公开发布的最新版本。`,
+                    buttons: ['好']
+                });
             }
         }
     }
@@ -2376,6 +2502,17 @@ if (!gotLock) {
         preferences = new Preferences();
         secretStore = new SecretStore(null, safeStorage);
         translationService = new TranslationService(preferences, secretStore);
+        updater = new WindowsUpdater({
+            app,
+            onStateChange: (state) => {
+                if (settingsWindowController) {
+                    settingsWindowController.pushUpdaterState(state);
+                }
+            },
+            onRequestQuit: () => {
+                app.quit();
+            }
+        });
         syncNativeThemeSource();
 
         if (app.isPackaged && typeof app.setAsDefaultProtocolClient === 'function') {
@@ -2434,6 +2571,12 @@ if (!gotLock) {
         }
         if (controllers.size === 0) {
             createWindow();
+        }
+    });
+
+    app.on('will-quit', () => {
+        if (updater) {
+            updater.applyPendingOnQuit();
         }
     });
 

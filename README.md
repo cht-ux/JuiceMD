@@ -97,6 +97,24 @@ npm run dist:arm64  # 打包 Windows ARM64 Setup.exe 与 Portable.exe
 
 ## 更新日志
 
+### v2.5.0
+- **应用内一键下载、校验并重启更新（双端）**：
+  - 检测到 GitHub Releases 新版本后，无需跳转浏览器，在设置窗口（或菜单栏「检查更新…」弹窗）直接点击「立即更新并重启」，显示下载进度条与百分比，并在后台完成 HTTPS 域名白名单、重定向校验及 `.sha256` 完整性校验。
+  - macOS 自动挂载 DMG、校验 Bundle ID / 防降级 / `codesign` 签名，退出确认（保留未保存文档提示）后通过脱离进程的原子脚本替换 `.app` 并重启；Windows 区分 NSIS 安装版（`/S` 静默升级）与便携版（备份/替换/回滚），退出后由 PowerShell 脚本完成升级并自动重启。
+- **侧边栏 4 标签窄屏防溢出修复**：
+  - 修复侧边栏拖至最小宽度（`180px`）时 `文件 / 大纲 / 搜索 / 批注` 顶出 Liquid Glass 胶囊与侧边栏边界的问题（补齐 `min-width: 0`、`overflow: hidden` 与统一紧凑内边距）。
+- **CodeMirror 6 增量 AST 无缝 Live Preview 内核**：
+  - 新增 `editor-src/`（`@codemirror/state` / `view` / `lang-markdown` / `@lezer/markdown` / `search` + `esbuild`）打包为离线自包含的 `cm6-editor.bundle.js`。
+  - 默认切换至 CodeMirror 6 内核（可在「设置 → 编辑器 → 编辑内核」切回经典块级编辑）：可见视口增量解析、精准落光标、跨段选区、光标移出自动隐藏 Markdown 语法标记、可点击任务复选框、行内图片 / `$$` 数学公式 / Mermaid 块级预览组件、原生撤销重做及虚拟化源码高亮模式（`⌘/` / `Ctrl+/`）。
+  - 切换只读阅读模式、双语对照阅读或打印导出时，自动无损同步至富文本 `#write` 画布。
+- **「深读·轻写」阅读能力增强（双端共享）**：
+  - **Git 零污染高亮批注**：高亮与批注持久化至应用数据目录侧车文件 `annotations.json`（macOS `AnnotationStore.swift` / Windows `annotation-store.js`），绝不修改原 `.md` 文件或污染 `git status`。采用 W3C TextQuoteSelector（`quote + prefix + suffix`）锚定，支持黄/绿/蓝/粉四色高亮、批注气泡、侧边栏「批注」面板筛选与跳转、文件/目录重命名自动迁移路径，以及一键导出为 Markdown 笔记标签页。
+  - **悬停链接卡片预览**：悬停页内 `#anchor` 显示目标标题与上下文摘要；悬停工作区内本地 `.md` 链接通过受沙盒路径限制的 `peekLocalMarkdown` 读取首部预览标题、摘要、大纲与词数（支持直接打开或右侧分屏）；外链仅展示域名与协议提示，不主动发起网络请求。
+  - **中西文自动微距精排（视觉渲染）**：通过 `text-autospace` 与不可选中的零污染 DOM 微距节点（`aria-hidden`、`user-select: none`）改善中英混排观感，不向原文件或剪贴板写入多余空格。
+- **本地离线翻译与 PDF 原生目录书签**：
+  - **macOS 原生离线翻译 + Ollama 零配置兜底**：支持翻译引擎优先级（自动兜底 / 云端 API / 本地 Ollama / macOS 26+ `Translation.framework` 原生离线翻译），无 API Key 时自动探测本机 `http://127.0.0.1:11434/api/tags` 免 Key 调用本地模型，并在 macOS 26+ 且已下载语言包时回退至系统离线 `TranslationSession`。
+  - **带原生目录书签树的 PDF 导出**：macOS 导出 PDF 后由 `PDFKit`（`PDFOutlineBuilder.swift`）按 `H1–H6` 标题层级注入真实可点击的 `PDFOutline` 书签树；Windows 启用 Electron 34 `printToPDF` 的 `generateDocumentOutline: true`。
+
 ### v2.3.0
 - **macOS 26+ 原生 Liquid Glass 液态玻璃适配**：
   - 主窗口与独立设置窗口（`⌘,`）侧边栏升级为贴边原生 `NSGlassEffectView(style: .regular)`，移除预模糊的 `NSVisualEffectView` 底衬与外缩裂隙，红黄绿窗口按钮间距恢复自然。

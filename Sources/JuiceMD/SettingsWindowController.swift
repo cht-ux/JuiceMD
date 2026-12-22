@@ -190,6 +190,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, WKSc
             isWebReady = true
             pushSettings()
             pushCLIStatus()
+            pushUpdaterState(AppUpdater.shared.currentState)
             callJS("window.JuiceSettings && window.JuiceSettings.switchTab(\(jsonString([pendingTab]).dropFirst().dropLast()));")
 
         case "getSettings":
@@ -252,10 +253,26 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, WKSc
         case "checkForUpdates":
             handleCheckForUpdates()
 
+        case "startInAppUpdate":
+            AppUpdater.shared.startUpdate()
+
+        case "cancelInAppUpdate":
+            AppUpdater.shared.cancelDownload()
+
+        case "restartToApplyUpdate":
+            AppUpdater.shared.restartToApplyUpdate()
+
         case "clearTranslationCache":
             TranslationService.shared.cache.clear()
             pushSettings()
             callJS("window.JuiceSettings && window.JuiceSettings.showToast('已清空本地译文缓存');")
+
+        case "checkLocalProviders":
+            Task { [weak self] in
+                let info = await TranslationService.shared.checkLocalProviders()
+                guard let self else { return }
+                self.callJS("window.JuiceSettings && window.JuiceSettings.receiveLocalProviders(\(self.jsonString(info)));")
+            }
 
         case "fetchModels":
             handleFetchModels(payload)
@@ -309,9 +326,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, WKSc
         if let v = payload["showCodeLineNumbers"] as? Bool { prefs.showCodeLineNumbers = v }
         if let v = payload["showStatusBarStats"] as? Bool { prefs.showStatusBarStats = v }
         if let v = payload["customCSS"] as? String { prefs.customCSS = v }
+        if let v = payload["cjkSpacing"] as? Bool { prefs.cjkSpacing = v }
 
         if let v = payload["sidebarOpen"] as? Bool { prefs.sidebarOpen = v }
         if let v = payload["defaultReadOnly"] as? Bool { prefs.defaultReadOnly = v }
+        if let v = payload["editorEngine"] as? String { prefs.editorEngine = v }
         if let v = payload["autoPairBrackets"] as? Bool { prefs.autoPairBrackets = v }
         if let n = payload["tabSize"] as? NSNumber { prefs.tabSize = n.intValue }
         if let v = payload["bulletMarker"] as? String { prefs.bulletMarker = v }
@@ -347,6 +366,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, WKSc
             if let v = trans["style"] as? String { prefs.translationStyle = v }
             if let v = trans["customPrompt"] as? String { prefs.translationCustomPrompt = v }
             if let v = trans["translateTables"] as? Bool { prefs.bilingualTranslateTables = v }
+            if let v = trans["provider"] as? String { prefs.translationProvider = v }
+            if let v = trans["ollamaBaseURL"] as? String { prefs.ollamaBaseURL = v }
+            if let v = trans["ollamaModel"] as? String { prefs.ollamaModel = v }
         }
         if let ask = payload["ask"] as? [String: Any] {
             if let v = ask["reuseTranslationKey"] as? Bool { prefs.askReuseTranslationKey = v }
@@ -458,36 +480,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, WKSc
         }
     }
 
-    private func handleCheckForUpdates() {
-        let currentVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.3.0"
-        guard let url = URL(string: "https://api.github.com/repos/cht-ux/JuiceMD/releases/latest") else { return }
-        var req = URLRequest(url: url, timeoutInterval: 10)
-        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        req.setValue("JuiceMD/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+    func pushUpdaterState(_ state: [String: Any]) {
+        guard isWebReady else { return }
+        callJS("window.JuiceSettings && window.JuiceSettings.receiveUpdateState(\(jsonString(state)));")
+    }
 
+    private func handleCheckForUpdates() {
         Task { @MainActor [weak self] in
+            _ = await AppUpdater.shared.checkForUpdates()
             guard let self else { return }
-            do {
-                let (data, resp) = try await URLSession.shared.data(for: req)
-                guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                      let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let tagName = json["tag_name"] as? String else {
-                    self.callJS("window.JuiceSettings && window.JuiceSettings.receiveUpdateCheckResult(\(self.jsonString(["ok": false, "message": "暂时无法获取最新版本信息"])));")
-                    return
-                }
-                let htmlURL = (json["html_url"] as? String) ?? "https://github.com/cht-ux/JuiceMD/releases"
-                let hasUpdate = MediaExportUtils.isNewerVersion(latest: tagName, current: currentVersion)
-                let payload: [String: Any] = [
-                    "ok": true,
-                    "hasUpdate": hasUpdate,
-                    "currentVersion": currentVersion,
-                    "latestVersion": tagName,
-                    "url": htmlURL
-                ]
-                self.callJS("window.JuiceSettings && window.JuiceSettings.receiveUpdateCheckResult(\(self.jsonString(payload)));")
-            } catch {
-                self.callJS("window.JuiceSettings && window.JuiceSettings.receiveUpdateCheckResult(\(self.jsonString(["ok": false, "message": error.localizedDescription])));")
-            }
+            self.pushUpdaterState(AppUpdater.shared.currentState)
         }
     }
 

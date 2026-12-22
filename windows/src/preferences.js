@@ -27,9 +27,11 @@ const DEFAULTS = {
     showCodeLineNumbers: true,
     showStatusBarStats: true,
     customCSS: '',
+    cjkSpacing: true,
     sidebarOpen: true,
     sidebarWidth: 260,
     defaultReadOnly: false,
+    editorEngine: 'cm6',
     autoPairBrackets: true,
     tabSize: 4,
     bulletMarker: '-',
@@ -54,7 +56,10 @@ const DEFAULTS = {
         targetLang: 'auto',
         style: 'technical',
         customPrompt: '',
-        translateTables: true
+        translateTables: true,
+        provider: 'auto',
+        ollamaBaseURL: 'http://127.0.0.1:11434',
+        ollamaModel: ''
     },
     ask: {
         reuseTranslationKey: true,
@@ -388,6 +393,33 @@ class Preferences {
     get htmlEmbedImages() { return this.data.htmlEmbedImages !== false; }
     set htmlEmbedImages(v) { this.data.htmlEmbedImages = Boolean(v); this._save(); }
 
+    get editorEngine() { return this.data.editorEngine === 'classic' ? 'classic' : 'cm6'; }
+    set editorEngine(v) { this.data.editorEngine = v === 'classic' ? 'classic' : 'cm6'; this._save(); }
+
+    get cjkSpacing() { return this.data.cjkSpacing !== false; }
+    set cjkSpacing(v) { this.data.cjkSpacing = Boolean(v); this._save(); }
+
+    get translationProvider() {
+        return ['auto', 'api', 'ollama'].includes(this.data.translation.provider) ? this.data.translation.provider : 'auto';
+    }
+    set translationProvider(v) {
+        this.data.translation.provider = ['auto', 'api', 'ollama'].includes(v) ? v : 'auto';
+        this._save();
+    }
+
+    get ollamaBaseURL() {
+        const v = String(this.data.translation.ollamaBaseURL || 'http://127.0.0.1:11434').trim();
+        return v || 'http://127.0.0.1:11434';
+    }
+    set ollamaBaseURL(v) {
+        const clean = String(v || '').trim();
+        this.data.translation.ollamaBaseURL = clean || 'http://127.0.0.1:11434';
+        this._save();
+    }
+
+    get ollamaModel() { return String(this.data.translation.ollamaModel || '').trim(); }
+    set ollamaModel(v) { this.data.translation.ollamaModel = String(v || '').trim(); this._save(); }
+
     exportPortableDictionary() {
         return {
             schema: 'juicemd-config-v2',
@@ -410,9 +442,11 @@ class Preferences {
             showCodeLineNumbers: this.showCodeLineNumbers,
             showStatusBarStats: this.showStatusBarStats,
             customCSS: this.customCSS,
+            cjkSpacing: this.cjkSpacing,
             sidebarOpen: this.sidebarOpen,
             sidebarWidth: this.sidebarWidth,
             defaultReadOnly: this.defaultReadOnly,
+            editorEngine: this.editorEngine,
             autoPairBrackets: this.autoPairBrackets,
             tabSize: this.tabSize,
             bulletMarker: this.bulletMarker,
@@ -434,7 +468,10 @@ class Preferences {
                 targetLang: this.translationTargetLang,
                 style: this.translationStyle,
                 customPrompt: this.translationCustomPrompt,
-                translateTables: this.bilingualTranslateTables
+                translateTables: this.bilingualTranslateTables,
+                provider: this.translationProvider,
+                ollamaBaseURL: this.ollamaBaseURL,
+                ollamaModel: this.ollamaModel
             },
             ask: {
                 reuseTranslationKey: this.askReuseTranslationKey,
@@ -467,9 +504,11 @@ class Preferences {
         if (typeof dict.showCodeLineNumbers === 'boolean') this.data.showCodeLineNumbers = dict.showCodeLineNumbers;
         if (typeof dict.showStatusBarStats === 'boolean') this.data.showStatusBarStats = dict.showStatusBarStats;
         if (typeof dict.customCSS === 'string') this.data.customCSS = dict.customCSS;
+        if (typeof dict.cjkSpacing === 'boolean') this.data.cjkSpacing = dict.cjkSpacing;
         if (typeof dict.sidebarOpen === 'boolean') this.data.sidebarOpen = dict.sidebarOpen;
         if (dict.sidebarWidth !== undefined) this.sidebarWidth = dict.sidebarWidth;
         if (typeof dict.defaultReadOnly === 'boolean') this.data.defaultReadOnly = dict.defaultReadOnly;
+        if (dict.editorEngine) this.editorEngine = dict.editorEngine;
         if (typeof dict.autoPairBrackets === 'boolean') this.data.autoPairBrackets = dict.autoPairBrackets;
         if (dict.tabSize !== undefined) this.tabSize = dict.tabSize;
         if (dict.bulletMarker) this.bulletMarker = dict.bulletMarker;
@@ -494,6 +533,9 @@ class Preferences {
             if (tr.style) this.data.translation.style = tr.style;
             if (typeof tr.customPrompt === 'string') this.data.translation.customPrompt = tr.customPrompt;
             if (typeof tr.translateTables === 'boolean') this.data.translation.translateTables = tr.translateTables;
+            if (tr.provider) this.translationProvider = tr.provider;
+            if (typeof tr.ollamaBaseURL === 'string') this.ollamaBaseURL = tr.ollamaBaseURL;
+            if (typeof tr.ollamaModel === 'string') this.ollamaModel = tr.ollamaModel;
         }
         const ak = dict.ask;
         if (ak && typeof ak === 'object') {
@@ -543,9 +585,11 @@ class Preferences {
             showCodeLineNumbers: this.showCodeLineNumbers,
             showStatusBarStats: this.showStatusBarStats,
             customCSS: this.customCSS,
+            cjkSpacing: this.cjkSpacing,
             sidebarOpen: this.sidebarOpen,
             sidebarWidth: this.sidebarWidth,
             defaultReadOnly: this.defaultReadOnly,
+            editorEngine: this.editorEngine,
             autoPairBrackets: this.autoPairBrackets,
             tabSize: this.tabSize,
             bulletMarker: this.bulletMarker,
@@ -571,6 +615,10 @@ class Preferences {
                 style: this.translationStyle,
                 customPrompt: this.translationCustomPrompt,
                 translateTables: this.bilingualTranslateTables,
+                provider: this.translationProvider,
+                ollamaBaseURL: this.ollamaBaseURL,
+                ollamaModel: this.ollamaModel,
+                appleOfflineSupported: false,
                 cacheCount: translationService ? translationService.cache.count : 0,
                 sessionTokens: translationService ? translationService.sessionTokens : 0,
                 sessionUnits: translationService ? translationService.sessionTranslatedUnits : 0

@@ -36,6 +36,7 @@ windows/build/
 .env
 .secrets.json
 translation_cache.json
+annotations.json
 *.log
 
 # Editors & IDEs

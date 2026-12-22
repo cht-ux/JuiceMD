@@ -9,6 +9,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
     let tabManager = TabManager()
     let workspace = WorkspaceModel()
     let sessionStore = SessionStore()
+    private let annotationStore = AnnotationStore()
     private var webView: JuiceWebView!
     private var sidebarBackingView: NSVisualEffectView?
     private var sidebarGlassView: NSView?
@@ -687,6 +688,35 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
             TranslationService.shared.cache.clear()
             pushSettingsToWeb()
             execEditorCommand("showToast", arg: "已清空本地译文缓存")
+
+        case "checkLocalProviders":
+            Task { [weak self] in
+                let info = await TranslationService.shared.checkLocalProviders()
+                guard let self else { return }
+                self.callJS("window.JuiceApp && window.JuiceApp.receiveLocalProviders(\(self.jsonString(info)));")
+            }
+
+        case "getAnnotations":
+            if let docKey = payload["docKey"] as? String {
+                pushAnnotations(for: docKey)
+            }
+
+        case "saveAnnotation":
+            handleSaveAnnotation(payload)
+
+        case "deleteAnnotation":
+            if let id = payload["id"] as? String, let docKey = payload["docKey"] as? String {
+                let updated = annotationStore.delete(id: id, docKey: docKey)
+                pushAnnotationsList(updated, docKey: docKey)
+            }
+
+        case "exportAnnotationsTab":
+            let content = (payload["content"] as? String) ?? ""
+            let title = (payload["title"] as? String) ?? "阅读批注.md"
+            openStdinDocument(content: content, title: title)
+
+        case "peekLocalMarkdown":
+            handlePeekLocalMarkdown(payload)
 
         case "translateSelection":
             handleTranslateSelection(payload)
@@ -1368,8 +1398,10 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
                 "forceLightTheme": Preferences.shared.pdfForceLightTheme,
                 "lightTheme": Preferences.shared.preferredLightTheme
             ]
-            self.webView.evaluateJavaScript("window.JuiceApp ? window.JuiceApp.prepareForPrint(\(self.jsonString(prepOpts))) : true") { [weak self] _, _ in
+            self.webView.evaluateJavaScript("window.JuiceApp ? (window.JuiceApp.prepareForPrint(\(self.jsonString(prepOpts))), window.JuiceApp.getExportHeadings()) : []") { [weak self] result, _ in
                 guard let self, let win = self.window else { return }
+                let headingDicts = (result as? [[String: Any]]) ?? []
+                let headings = PDFOutlineBuilder.parseHeadings(from: headingDicts)
                 let printInfo = self.configuredPrintInfo(baseDict: [
                     .jobDisposition: NSPrintInfo.JobDisposition.save,
                     .jobSavingURL: dest
@@ -1379,7 +1411,9 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
                     guard let self else { return }
                     self.callJS("window.JuiceApp && window.JuiceApp.finishPrint();")
                     if success {
-                        self.execEditorCommand("showToast", arg: "已导出 PDF")
+                        let bookmarkCount = PDFOutlineBuilder.injectOutline(into: dest, headings: headings)
+                        let msg = bookmarkCount > 0 ? "已导出 PDF（含 \(bookmarkCount) 个目录书签）" : "已导出 PDF"
+                        self.execEditorCommand("showToast", arg: msg)
                     } else {
                         self.showAlert(title: "导出 PDF 失败", message: "无法生成分页 PDF 文件，请检查目标路径写入权限。")
                     }
@@ -1514,6 +1548,7 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
                 guard let self else { return }
                 do {
                     let renamed = try WorkspaceModel.renameItem(at: url, newName: newName)
+                    self.annotationStore.remapPaths(from: url.path, to: renamed.path)
                     let affected = self.tabManager.remapPaths(from: url, to: renamed)
                     for tab in affected {
                         let tabID = tab.id
@@ -2413,60 +2448,166 @@ final class MainWindowController: NSWindowController, NSWindowDelegate, WKScript
     }
 
     func checkForUpdates(silentIfLatest: Bool = false, showModal: Bool = false) {
-        let currentVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "2.3.0"
-        guard let url = URL(string: "https://api.github.com/repos/cht-ux/JuiceMD/releases/latest") else { return }
-        var req = URLRequest(url: url, timeoutInterval: 10)
-        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        req.setValue("JuiceMD/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-
         Task { @MainActor [weak self] in
             guard let self else { return }
-            do {
-                let (data, resp) = try await URLSession.shared.data(for: req)
-                guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                      let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let tagName = json["tag_name"] as? String else {
-                    let msg = "暂时无法获取最新版本信息"
-                    self.callJS("window.JuiceApp && window.JuiceApp.receiveUpdateCheckResult(\(self.jsonString(["ok": false, "message": msg])));")
-                    if showModal { self.showAlert(title: "检查更新失败", message: msg) }
-                    return
-                }
-                let htmlURL = (json["html_url"] as? String) ?? "https://github.com/cht-ux/JuiceMD/releases"
-                let notes = (json["body"] as? String) ?? ""
-                let hasUpdate = MediaExportUtils.isNewerVersion(latest: tagName, current: currentVersion)
-                let payload: [String: Any] = [
-                    "ok": true,
-                    "hasUpdate": hasUpdate,
-                    "currentVersion": currentVersion,
-                    "latestVersion": tagName,
-                    "url": htmlURL,
-                    "notes": String(notes.prefix(600))
-                ]
-                self.callJS("window.JuiceApp && window.JuiceApp.receiveUpdateCheckResult(\(self.jsonString(payload)));")
-
-                if showModal {
-                    if hasUpdate, let win = self.window {
-                        let alert = NSAlert()
-                        alert.messageText = "发现新版本 \(tagName)"
-                        alert.informativeText = "当前版本为 v\(currentVersion)。是否前往 GitHub Releases 页面下载最新版？"
-                        alert.addButton(withTitle: "前往下载")
-                        alert.addButton(withTitle: "稍后")
-                        alert.beginSheetModal(for: win) { r in
-                            if r == .alertFirstButtonReturn, let link = URL(string: htmlURL) {
-                                NSWorkspace.shared.open(link)
-                            }
-                        }
-                    } else if !silentIfLatest {
-                        self.showAlert(title: "已是最新版本", message: "当前 JuiceMD v\(currentVersion) 已是公开发布的最新版本。")
-                    }
-                }
-            } catch {
-                let msg = error.localizedDescription
+            let result = await AppUpdater.shared.checkForUpdates()
+            guard result.ok, let info = result.release else {
+                let msg = result.errorMessage ?? "暂时无法获取最新版本信息"
                 self.callJS("window.JuiceApp && window.JuiceApp.receiveUpdateCheckResult(\(self.jsonString(["ok": false, "message": msg])));")
-                if showModal {
-                    self.showAlert(title: "检查更新失败", message: msg)
+                if showModal { self.showAlert(title: "检查更新失败", message: msg) }
+                return
+            }
+
+            let payload: [String: Any] = [
+                "ok": true,
+                "hasUpdate": info.hasUpdate,
+                "currentVersion": info.currentVersion,
+                "latestVersion": info.latestVersion,
+                "url": info.htmlURL,
+                "notes": info.notes,
+                "canAutoUpdate": info.canAutoUpdate,
+                "autoUpdateReason": info.autoUpdateReason
+            ]
+            self.callJS("window.JuiceApp && window.JuiceApp.receiveUpdateCheckResult(\(self.jsonString(payload)));")
+
+            if showModal {
+                if info.hasUpdate, let win = self.window {
+                    let alert = NSAlert()
+                    alert.messageText = "发现新版本 \(info.latestVersion)"
+                    if info.canAutoUpdate {
+                        alert.informativeText = "当前版本为 v\(info.currentVersion)。是否直接在应用内下载、校验并重启更新？"
+                        alert.addButton(withTitle: "立即更新并重启")
+                    } else {
+                        alert.informativeText = "当前版本为 v\(info.currentVersion)。\(info.autoUpdateReason)"
+                        alert.addButton(withTitle: "前往下载")
+                    }
+                    alert.addButton(withTitle: "稍后")
+                    alert.beginSheetModal(for: win) { r in
+                        guard r == .alertFirstButtonReturn else { return }
+                        if info.canAutoUpdate {
+                            MainWindowController.settingsOpener?("general")
+                            AppUpdater.shared.startUpdate()
+                        } else if let link = URL(string: info.htmlURL) {
+                            NSWorkspace.shared.open(link)
+                        }
+                    }
+                } else if !silentIfLatest {
+                    self.showAlert(title: "已是最新版本", message: "当前 JuiceMD v\(info.currentVersion) 已是公开发布的最新版本。")
                 }
             }
         }
+    }
+
+    // MARK: - Phase 2: Git-Clean Sidecar Annotations & Hover Link Peek
+    private func pushAnnotations(for docKey: String) {
+        let items = annotationStore.annotations(for: docKey)
+        pushAnnotationsList(items, docKey: docKey)
+    }
+
+    private func pushAnnotationsList(_ items: [DocumentAnnotation], docKey: String) {
+        let normalizedKey = AnnotationStore.normalizeDocKey(docKey)
+        let encoded = items.map { ann -> [String: Any] in
+            [
+                "id": ann.id,
+                "docKey": ann.docKey,
+                "quote": ann.quote,
+                "prefix": ann.prefix,
+                "suffix": ann.suffix,
+                "color": ann.color,
+                "note": ann.note,
+                "createdAt": ann.createdAt,
+                "updatedAt": ann.updatedAt
+            ]
+        }
+        let payload: [String: Any] = ["docKey": normalizedKey, "annotations": encoded]
+        callJS("window.JuiceApp && window.JuiceApp.receiveAnnotations(\(jsonString(payload)));")
+    }
+
+    private func handleSaveAnnotation(_ payload: [String: Any]) {
+        guard let docKey = payload["docKey"] as? String,
+              let quote = payload["quote"] as? String else { return }
+        let id = (payload["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? UUID().uuidString.lowercased()
+        let ann = DocumentAnnotation(
+            id: id,
+            docKey: docKey,
+            quote: quote,
+            prefix: (payload["prefix"] as? String) ?? "",
+            suffix: (payload["suffix"] as? String) ?? "",
+            color: (payload["color"] as? String) ?? "yellow",
+            note: (payload["note"] as? String) ?? "",
+            createdAt: (payload["createdAt"] as? Double) ?? Date().timeIntervalSince1970,
+            updatedAt: Date().timeIntervalSince1970
+        )
+        let updated = annotationStore.upsert(ann)
+        pushAnnotationsList(updated, docKey: docKey)
+    }
+
+    private func handlePeekLocalMarkdown(_ payload: [String: Any]) {
+        let reqId = (payload["requestId"] as? String) ?? ""
+        let rawHref = (payload["href"] as? String) ?? ""
+        let baseDir = (payload["baseDir"] as? String) ?? activeTab.doc.baseDirectoryPath
+        let send: ([String: Any]) -> Void = { [weak self] obj in
+            guard let self else { return }
+            self.callJS("window.JuiceApp && window.JuiceApp.receiveLocalLinkPeek(\(self.jsonString(obj)));")
+        }
+
+        let cleanHref = rawHref.components(separatedBy: "#").first?.components(separatedBy: "?").first ?? ""
+        let decodedHref = cleanHref.removingPercentEncoding ?? cleanHref
+        guard !decodedHref.isEmpty,
+              let resolved = DocumentModel.resolveLocalAssetURL(src: decodedHref, baseDir: baseDir) else {
+            send(["requestId": reqId, "ok": false, "title": rawHref, "message": "未找到对应的本地文档"])
+            return
+        }
+
+        let targetURL = resolved.standardizedFileURL
+        let allowedExts: Set<String> = ["md", "markdown", "mdown", "mkd", "mkdn", "mdwn", "mdx", "txt"]
+        guard allowedExts.contains(targetURL.pathExtension.lowercased()) else {
+            send(["requestId": reqId, "ok": false, "title": targetURL.lastPathComponent, "message": "仅支持预览 Markdown / 纯文本文件"])
+            return
+        }
+
+        // Security guard: resolve symlinks before checking workspace/base directory containment
+        var allowedRoots: [String] = []
+        if let ws = workspace.rootURL?.resolvingSymlinksInPath().standardizedFileURL.path { allowedRoots.append(ws) }
+        if !baseDir.isEmpty { allowedRoots.append(URL(fileURLWithPath: baseDir).resolvingSymlinksInPath().standardizedFileURL.path) }
+        let realTargetURL = targetURL.resolvingSymlinksInPath().standardizedFileURL
+        let targetPath = realTargetURL.path
+        guard allowedExts.contains(realTargetURL.pathExtension.lowercased()) else {
+            send(["requestId": reqId, "ok": false, "title": realTargetURL.lastPathComponent, "message": "目标文件不是允许预览的 Markdown / 纯文本类型"])
+            return
+        }
+        let insideAllowed = allowedRoots.isEmpty ? false : allowedRoots.contains { root in
+            targetPath == root || targetPath.hasPrefix(root + "/")
+        }
+        guard insideAllowed,
+              let handle = try? FileHandle(forReadingFrom: realTargetURL) else {
+            send(["requestId": reqId, "ok": false, "title": targetURL.lastPathComponent, "message": "目标文件不在当前工作区或无法读取"])
+            return
+        }
+        defer { try? handle.close() }
+        let sampleData = (try? handle.read(upToCount: 16384)) ?? Data()
+        let text = String(data: sampleData, encoding: .utf8) ?? String(decoding: sampleData, as: UTF8.self)
+        let lines = text.components(separatedBy: .newlines)
+        let headings = lines.compactMap { line -> String? in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("#") else { return nil }
+            let clean = trimmed.replacingOccurrences(of: "^#{1,6}\\s+", with: "", options: .regularExpression)
+            return clean.isEmpty ? nil : clean
+        }
+        let excerptLines = lines.filter { line in
+            let t = line.trimmingCharacters(in: .whitespaces)
+            return !t.isEmpty && !t.hasPrefix("#") && !t.hasPrefix("```") && !t.hasPrefix("---")
+        }
+        let excerpt = String(excerptLines.prefix(4).joined(separator: " ").prefix(220))
+        let wordCount = text.split { $0.isWhitespace || $0.isNewline }.count
+        send([
+            "requestId": reqId,
+            "ok": true,
+            "path": targetPath,
+            "title": headings.first ?? targetURL.lastPathComponent,
+            "excerpt": excerpt,
+            "headings": Array(headings.prefix(4)),
+            "wordCount": wordCount
+        ])
     }
 }

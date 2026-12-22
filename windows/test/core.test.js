@@ -710,3 +710,96 @@ test('Phase 1 helpers: Win11 Mica detection, juicemd:// URL parsing, file:line, 
     assert.equal(snap.md, vmCtx.__raw);
     assert.equal(snap.dirty, false);
 });
+
+test('Phase 2: AnnotationStore sidecar CRUD/remap/export, Ollama helpers & CM6 bundle presence', () => {
+    const { AnnotationStore } = require('../src/annotation-store');
+    const { isLoopbackURL, parseOllamaTags } = require('../src/translation-service');
+
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'juicemd-ann-'));
+    try {
+        const storePath = path.join(tempDir, 'annotations.json');
+        const store = new AnnotationStore(storePath);
+        const docPath = path.join(tempDir, 'docs', 'notes.md');
+
+        store.upsert({
+            id: 'ann-1',
+            docKey: docPath,
+            quote: 'CodeMirror 6 Live Preview',
+            prefix: 'Using ',
+            suffix: ' engine',
+            color: 'blue',
+            note: 'Smooth incremental AST editing'
+        });
+        assert.equal(store.annotations(docPath).length, 1);
+
+        const reloaded = new AnnotationStore(storePath);
+        assert.equal(reloaded.annotations(docPath)[0].color, 'blue');
+        assert.equal(reloaded.annotations(docPath)[0].note, 'Smooth incremental AST editing');
+
+        const renamedDir = path.join(tempDir, 'docs-renamed');
+        reloaded.remapPaths(path.join(tempDir, 'docs'), renamedDir);
+        assert.equal(reloaded.annotations(docPath).length, 0);
+        const movedPath = path.join(renamedDir, 'notes.md');
+        assert.equal(reloaded.annotations(movedPath).length, 1);
+
+        const md = AnnotationStore.exportMarkdown('notes.md', reloaded.annotations(movedPath));
+        assert.ok(md.includes('# 《notes.md》阅读批注'));
+        assert.ok(md.includes('> CodeMirror 6 Live Preview'));
+        assert.ok(md.includes('**批注**：Smooth incremental AST editing'));
+
+        assert.equal(reloaded.delete('ann-1', movedPath).length, 0);
+    } finally {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+
+    assert.equal(isLoopbackURL('http://127.0.0.1:11434'), true);
+    assert.equal(isLoopbackURL('http://localhost:11434/v1'), true);
+    assert.equal(isLoopbackURL('https://api.deepseek.com'), false);
+    assert.deepEqual(
+        parseOllamaTags('{"models":[{"name":"qwen2.5:7b"},{"name":"llama3.2:latest"}]}'),
+        ['llama3.2:latest', 'qwen2.5:7b']
+    );
+    assert.deepEqual(parseOllamaTags('invalid'), []);
+
+    const bundlePath = path.join(__dirname, '..', '..', 'Sources', 'JuiceMD', 'Resources', 'js', 'cm6-editor.bundle.js');
+    assert.equal(fs.existsSync(bundlePath), true, 'cm6-editor.bundle.js must exist');
+    const bundleSrc = fs.readFileSync(bundlePath, 'utf8');
+    assert.ok(bundleSrc.length > 100000, 'cm6-editor.bundle.js should be bundled');
+    assert.equal(bundleSrc.includes('renderDisplayMath'), false, 'CM6 bundle must call CarbonMath.render(tex, true), not renderDisplayMath');
+    assert.equal(bundleSrc.includes('markClean'), true, 'CM6 bundle must expose markClean()');
+    assert.equal(bundleSrc.includes('readAsDataURL'), true, 'CM6 paste handler must encode image to base64 payload');
+});
+
+test('In-app updater helpers: host allowlist, SHA-256 parsing, asset selection & PS script', () => {
+    const {
+        isAllowedDownloadURL,
+        parseSHA256ChecksumFile,
+        selectWindowsAsset,
+        buildWindowsApplyPowerShellScript
+    } = require('../src/updater');
+
+    assert.equal(isAllowedDownloadURL('https://github.com/cht-ux/JuiceMD/releases/download/v2.4.0/JuiceMD-2.4.0-Windows-x64-Setup.exe'), true);
+    assert.equal(isAllowedDownloadURL('https://objects.githubusercontent.com/abc'), true);
+    assert.equal(isAllowedDownloadURL('http://github.com/cht-ux/JuiceMD/releases/download/v2.4.0/x.exe'), false);
+    assert.equal(isAllowedDownloadURL('https://evilgithubusercontent.com/x.exe'), false);
+
+    const hash = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    const content = `ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff  other.exe\n${hash.toUpperCase()} *JuiceMD-2.4.0-Windows-x64-Setup.exe\n`;
+    assert.equal(parseSHA256ChecksumFile(content, 'JuiceMD-2.4.0-Windows-x64-Setup.exe'), hash);
+    assert.equal(parseSHA256ChecksumFile('invalid'), null);
+
+    const assets = [
+        { name: 'JuiceMD-2.4.0-Windows-x64-Setup.exe', browser_download_url: 'https://github.com/cht-ux/JuiceMD/releases/download/v2.4.0/JuiceMD-2.4.0-Windows-x64-Setup.exe', size: 10 },
+        { name: 'JuiceMD-2.4.0-Windows-x64-Setup.exe.sha256', browser_download_url: 'https://github.com/cht-ux/JuiceMD/releases/download/v2.4.0/JuiceMD-2.4.0-Windows-x64-Setup.exe.sha256', size: 90 },
+        { name: 'JuiceMD-2.4.0-Windows-x64-Portable.exe', browser_download_url: 'https://github.com/cht-ux/JuiceMD/releases/download/v2.4.0/JuiceMD-2.4.0-Windows-x64-Portable.exe', size: 11 },
+        { name: 'JuiceMD-2.4.0-Windows-x64-Portable.exe.sha256', browser_download_url: 'https://github.com/cht-ux/JuiceMD/releases/download/v2.4.0/JuiceMD-2.4.0-Windows-x64-Portable.exe.sha256', size: 90 },
+        { name: 'JuiceMD-2.4.0-Windows-arm64-Setup.exe', browser_download_url: 'https://github.com/cht-ux/JuiceMD/releases/download/v2.4.0/JuiceMD-2.4.0-Windows-arm64-Setup.exe', size: 12 }
+    ];
+    assert.equal(selectWindowsAsset(assets, { arch: 'x64', isPortable: false })?.assetName, 'JuiceMD-2.4.0-Windows-x64-Setup.exe');
+    assert.equal(selectWindowsAsset(assets, { arch: 'x64', isPortable: true })?.assetName, 'JuiceMD-2.4.0-Windows-x64-Portable.exe');
+    assert.equal(selectWindowsAsset(assets, { arch: 'arm64', isPortable: false }), null, 'missing .sha256 must be rejected');
+
+    const ps = buildWindowsApplyPowerShellScript();
+    assert.ok(ps.includes('ConvertFrom-Json'), 'PS script must read args from JSON config file');
+    assert.ok(ps.includes('Start-Process -FilePath $targetExe'), 'PS script must relaunch updated app');
+});

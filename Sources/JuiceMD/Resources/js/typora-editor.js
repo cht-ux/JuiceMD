@@ -560,6 +560,15 @@
             return Boolean(this._hasUserEdited);
         }
 
+        markClean() {
+            this._originalMarkdown = this.getMarkdown();
+            this._hasUserEdited = false;
+        }
+
+        setDirtyFlag(dirty) {
+            this._hasUserEdited = Boolean(dirty);
+        }
+
         _syncOutlineFromRaw(raw) {
             const parsed = global.CarbonMarkdown.parseBlocks(raw);
             this.outline = global.CarbonMarkdown.extractOutline(parsed);

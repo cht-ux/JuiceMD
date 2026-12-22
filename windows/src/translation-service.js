@@ -79,6 +79,25 @@ function extractErrorMessage(rawText) {
     return String(rawText || '未知错误').slice(0, 180);
 }
 
+function isLoopbackURL(urlString) {
+    try {
+        const host = new URL(String(urlString || '')).hostname.toLowerCase();
+        return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+    } catch {
+        return false;
+    }
+}
+
+function parseOllamaTags(rawJson) {
+    try {
+        const obj = typeof rawJson === 'string' ? JSON.parse(rawJson) : rawJson;
+        if (!obj || !Array.isArray(obj.models)) return [];
+        return obj.models.map(m => m && m.name).filter(Boolean).sort();
+    } catch {
+        return [];
+    }
+}
+
 function estimateTokens(text) {
     return Math.max(1, Math.floor(String(text || '').length / 2));
 }
@@ -96,8 +115,8 @@ class TranslationService {
         this.activeBilingualControllers = new Map();
     }
 
-    _buildChatInit({ apiKey, model, messages, stream, temperature = 0.2, maxTokens = null, signal }) {
-        if (!apiKey) throw makeTranslationError('missingAPIKey');
+    _buildChatInit({ apiKey, baseURL = '', model, messages, stream, temperature = 0.2, maxTokens = null, signal }) {
+        if (!apiKey && !isLoopbackURL(baseURL)) throw makeTranslationError('missingAPIKey');
         const effectiveModel = String(model || '').trim();
         if (!effectiveModel) throw makeTranslationError('missingModel');
 
@@ -113,14 +132,42 @@ class TranslationService {
             body.max_tokens = maxTokens;
         }
 
+        const headers = { 'Content-Type': 'application/json' };
+        if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
         return {
             method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${apiKey}`
-            },
+            headers,
             body: JSON.stringify(body),
             signal
+        };
+    }
+
+    async probeOllamaModels(baseURL = null) {
+        let base = String(baseURL || this.prefs.ollamaBaseURL || 'http://127.0.0.1:11434').trim().replace(/\/+$/, '');
+        if (base.endsWith('/v1')) base = base.slice(0, -3);
+        if (!isLoopbackURL(base)) return [];
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 1500);
+        try {
+            const resp = await fetch(`${base}/api/tags`, { method: 'GET', signal: controller.signal });
+            if (!resp.ok) return [];
+            const txt = await resp.text();
+            return parseOllamaTags(txt);
+        } catch {
+            return [];
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    async checkLocalProviders() {
+        const models = await this.probeOllamaModels();
+        return {
+            ollamaRunning: models.length > 0,
+            ollamaModels: models,
+            appleOfflineSupported: false,
+            appleOfflineStatus: 'os_unsupported'
         };
     }
 
@@ -240,17 +287,35 @@ class TranslationService {
     async streamTranslateSelection({ requestID, text, targetLang, bypassCache, onDelta, onDone, onError }) {
         this.cancelSelectionTranslation();
 
-        const apiKey = this.secrets.deepSeekAPIKey;
-        if (!apiKey) {
-            onError(makeTranslationError('missingAPIKey').message, true);
-            return;
-        }
-
+        let apiKey = this.secrets.deepSeekAPIKey;
+        const provider = this.prefs.translationProvider || 'auto';
         const effectiveTarget = targetLang || this.prefs.translationTargetLang;
         const style = this.prefs.translationStyle;
         const customPrompt = this.prefs.translationCustomPrompt;
-        const model = this.prefs.translationModel.trim();
-        const baseURL = this.prefs.translationBaseURL;
+        let model = this.prefs.translationModel.trim();
+        let baseURL = this.prefs.translationBaseURL;
+
+        if (provider === 'ollama' || (provider === 'auto' && !apiKey)) {
+            const ollamaURL = this.prefs.ollamaBaseURL;
+            const localModels = await this.probeOllamaModels(ollamaURL);
+            const chosen = this.prefs.ollamaModel || localModels[0] || '';
+            if (localModels.length > 0 && chosen) {
+                apiKey = '';
+                baseURL = ollamaURL;
+                model = chosen;
+            } else {
+                onError(
+                    provider === 'ollama'
+                        ? `未检测到本机 Ollama 服务（${ollamaURL}），请先启动 Ollama 并拉取模型。`
+                        : makeTranslationError('missingAPIKey').message,
+                    provider !== 'ollama'
+                );
+                return;
+            }
+        } else if (!apiKey) {
+            onError(makeTranslationError('missingAPIKey').message, true);
+            return;
+        }
         if (!model) {
             onError(makeTranslationError('missingModel').message, true);
             return;
@@ -278,6 +343,7 @@ class TranslationService {
         try {
             const init = this._buildChatInit({
                 apiKey,
+                baseURL,
                 model,
                 messages: [
                     { role: 'system', content: system },
@@ -326,16 +392,35 @@ class TranslationService {
     }
 
     async translateBilingualBatch({ batchID, items, bypassCache, onResults, onError }) {
-        const apiKey = this.secrets.deepSeekAPIKey;
-        if (!apiKey) {
-            onError(makeTranslationError('missingAPIKey').message, true);
-            return;
-        }
+        let apiKey = this.secrets.deepSeekAPIKey;
+        const provider = this.prefs.translationProvider || 'auto';
         const targetLang = this.prefs.translationTargetLang;
         const style = this.prefs.translationStyle;
         const customPrompt = this.prefs.translationCustomPrompt;
-        const model = this.prefs.translationModel.trim();
-        const baseURL = this.prefs.translationBaseURL;
+        let model = this.prefs.translationModel.trim();
+        let baseURL = this.prefs.translationBaseURL;
+
+        if (provider === 'ollama' || (provider === 'auto' && !apiKey)) {
+            const ollamaURL = this.prefs.ollamaBaseURL;
+            const localModels = await this.probeOllamaModels(ollamaURL);
+            const chosen = this.prefs.ollamaModel || localModels[0] || '';
+            if (localModels.length > 0 && chosen) {
+                apiKey = '';
+                baseURL = ollamaURL;
+                model = chosen;
+            } else {
+                onError(
+                    provider === 'ollama'
+                        ? `未检测到本机 Ollama 服务（${ollamaURL}），请先启动 Ollama 并拉取模型。`
+                        : makeTranslationError('missingAPIKey').message,
+                    provider !== 'ollama'
+                );
+                return;
+            }
+        } else if (!apiKey) {
+            onError(makeTranslationError('missingAPIKey').message, true);
+            return;
+        }
         if (!model) {
             onError(makeTranslationError('missingModel').message, true);
             return;
@@ -371,6 +456,7 @@ class TranslationService {
         try {
             const init = this._buildChatInit({
                 apiKey,
+                baseURL,
                 model,
                 messages: [
                     { role: 'system', content: system },
@@ -424,15 +510,15 @@ class TranslationService {
     async streamAskSelection({ requestID, selectedText, question, history, docTitle, surroundingContext, onDelta, onDone, onError }) {
         this.cancelAskSelection();
 
+        const baseURL = this.prefs.askBaseURL;
         const apiKey = this.prefs.askReuseTranslationKey
             ? this.secrets.deepSeekAPIKey
             : this.secrets.askAPIKey;
-        if (!apiKey) {
-            onError('尚未配置 AI 问答 API Key，请先在「设置 → AI 问答设置」中填写。', true);
+        if (!apiKey && !isLoopbackURL(baseURL)) {
+            onError('尚未配置 AI 问答 API Key，请先在「设置 → AI 问答设置」中填写，或将 Base URL 指向本地 Ollama（http://127.0.0.1:11434）。', true);
             return;
         }
 
-        const baseURL = this.prefs.askBaseURL;
         const model = this.prefs.askModel.trim();
         if (!model) {
             onError(makeTranslationError('missingModel').message, true);
@@ -460,6 +546,7 @@ class TranslationService {
         try {
             const init = this._buildChatInit({
                 apiKey,
+                baseURL,
                 model,
                 messages,
                 stream: true,
@@ -504,5 +591,7 @@ class TranslationService {
 module.exports = {
     TranslationService,
     endpointURL,
-    modelsURL
+    modelsURL,
+    isLoopbackURL,
+    parseOllamaTags
 };

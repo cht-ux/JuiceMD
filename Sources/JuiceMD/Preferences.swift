@@ -36,8 +36,10 @@ final class Preferences {
         static let showCodeLineNumbers = "juicemd.showCodeLineNumbers"
         static let showStatusBarStats = "juicemd.showStatusBarStats"
         static let customCSS = "juicemd.customCSS"
+        static let cjkSpacing = "juicemd.cjkSpacing"
 
-        // Editor (v2.0)
+        // Editor (v2.0 / Phase 2)
+        static let editorEngine = "juicemd.editorEngine"
         static let autoPairBrackets = "juicemd.autoPairBrackets"
         static let tabSize = "juicemd.tabSize"
         static let bulletMarker = "juicemd.bulletMarker"
@@ -64,6 +66,9 @@ final class Preferences {
         static let translationStyle = "juicemd.translation.style"
         static let translationCustomPrompt = "juicemd.translation.customPrompt"
         static let bilingualTranslateTables = "juicemd.translation.bilingualTables"
+        static let translationProvider = "juicemd.translation.provider"
+        static let ollamaBaseURL = "juicemd.translation.ollamaBaseURL"
+        static let ollamaModel = "juicemd.translation.ollamaModel"
 
         // AI Ask (selection Q&A) settings
         static let askReuseTranslationKey = "juicemd.ask.reuseTranslationKey"
@@ -531,6 +536,53 @@ final class Preferences {
         set { defaults.set(newValue, forKey: Keys.htmlEmbedImages) }
     }
 
+    // MARK: - Phase 2 (CM6 Engine, CJK Spacing, Offline Translation / Ollama)
+    var editorEngine: String {
+        get {
+            let v = defaults.string(forKey: Keys.editorEngine) ?? "cm6"
+            return ["cm6", "classic"].contains(v) ? v : "cm6"
+        }
+        set {
+            defaults.set(["cm6", "classic"].contains(newValue) ? newValue : "cm6", forKey: Keys.editorEngine)
+        }
+    }
+
+    var cjkSpacing: Bool {
+        get {
+            if defaults.object(forKey: Keys.cjkSpacing) == nil { return true }
+            return defaults.bool(forKey: Keys.cjkSpacing)
+        }
+        set { defaults.set(newValue, forKey: Keys.cjkSpacing) }
+    }
+
+    var translationProvider: String {
+        get {
+            let v = defaults.string(forKey: Keys.translationProvider) ?? "auto"
+            return ["auto", "api", "ollama", "apple"].contains(v) ? v : "auto"
+        }
+        set {
+            let clean = ["auto", "api", "ollama", "apple"].contains(newValue) ? newValue : "auto"
+            defaults.set(clean, forKey: Keys.translationProvider)
+        }
+    }
+
+    var ollamaBaseURL: String {
+        get {
+            let v = defaults.string(forKey: Keys.ollamaBaseURL) ?? "http://127.0.0.1:11434"
+            let clean = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            return clean.isEmpty ? "http://127.0.0.1:11434" : clean
+        }
+        set {
+            let clean = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            defaults.set(clean.isEmpty ? "http://127.0.0.1:11434" : clean, forKey: Keys.ollamaBaseURL)
+        }
+    }
+
+    var ollamaModel: String {
+        get { defaults.string(forKey: Keys.ollamaModel) ?? "" }
+        set { defaults.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.ollamaModel) }
+    }
+
     // MARK: - Portable Export / Import / Reset
     func exportPortableDictionary() -> [String: Any] {
         return [
@@ -554,9 +606,11 @@ final class Preferences {
             "showCodeLineNumbers": showCodeLineNumbers,
             "showStatusBarStats": showStatusBarStats,
             "customCSS": customCSS,
+            "cjkSpacing": cjkSpacing,
             "sidebarOpen": sidebarOpen,
             "sidebarWidth": sidebarWidth,
             "defaultReadOnly": defaultReadOnly,
+            "editorEngine": editorEngine,
             "autoPairBrackets": autoPairBrackets,
             "tabSize": tabSize,
             "bulletMarker": bulletMarker,
@@ -578,7 +632,10 @@ final class Preferences {
                 "targetLang": translationTargetLang,
                 "style": translationStyle,
                 "customPrompt": translationCustomPrompt,
-                "translateTables": bilingualTranslateTables
+                "translateTables": bilingualTranslateTables,
+                "provider": translationProvider,
+                "ollamaBaseURL": ollamaBaseURL,
+                "ollamaModel": ollamaModel
             ],
             "ask": [
                 "reuseTranslationKey": askReuseTranslationKey,
@@ -610,9 +667,11 @@ final class Preferences {
         if let v = dict["showCodeLineNumbers"] as? Bool { showCodeLineNumbers = v }
         if let v = dict["showStatusBarStats"] as? Bool { showStatusBarStats = v }
         if let v = dict["customCSS"] as? String { customCSS = v }
+        if let v = dict["cjkSpacing"] as? Bool { cjkSpacing = v }
         if let v = dict["sidebarOpen"] as? Bool { sidebarOpen = v }
         if let n = dict["sidebarWidth"] as? NSNumber { sidebarWidth = n.intValue }
         if let v = dict["defaultReadOnly"] as? Bool { defaultReadOnly = v }
+        if let v = dict["editorEngine"] as? String { editorEngine = v }
         if let v = dict["autoPairBrackets"] as? Bool { autoPairBrackets = v }
         if let n = dict["tabSize"] as? NSNumber { tabSize = n.intValue }
         if let v = dict["bulletMarker"] as? String { bulletMarker = v }
@@ -636,6 +695,9 @@ final class Preferences {
             if let v = tr["style"] as? String { translationStyle = v }
             if let v = tr["customPrompt"] as? String { translationCustomPrompt = v }
             if let v = tr["translateTables"] as? Bool { bilingualTranslateTables = v }
+            if let v = tr["provider"] as? String { translationProvider = v }
+            if let v = tr["ollamaBaseURL"] as? String { ollamaBaseURL = v }
+            if let v = tr["ollamaModel"] as? String { ollamaModel = v }
         }
         if let ak = dict["ask"] as? [String: Any] {
             if let v = ak["reuseTranslationKey"] as? Bool { askReuseTranslationKey = v }
@@ -653,13 +715,14 @@ final class Preferences {
             Keys.defaultReadOnly, Keys.startupBehavior, Keys.autoSave, Keys.autoSaveDelay,
             Keys.lineEnding, Keys.defaultFileExtension, Keys.externalChangeBehavior,
             Keys.lineHeight, Keys.bodyFont, Keys.codeFont, Keys.showCodeLineNumbers,
-            Keys.showStatusBarStats, Keys.customCSS, Keys.autoPairBrackets, Keys.tabSize,
+            Keys.showStatusBarStats, Keys.customCSS, Keys.cjkSpacing, Keys.editorEngine, Keys.autoPairBrackets, Keys.tabSize,
             Keys.bulletMarker, Keys.spellcheck, Keys.codeBlockWrap, Keys.defaultCodeLang,
             Keys.softBreakAsBr, Keys.enableEmoji, Keys.imageInsertAction, Keys.imageCustomFolder,
             Keys.encodeImagePath, Keys.pdfForceLightTheme, Keys.pdfPageSize, Keys.pdfMargin,
             Keys.htmlEmbedImages, Keys.translationBaseURL, Keys.translationModel,
             Keys.translationTargetLang, Keys.translationStyle, Keys.translationCustomPrompt,
-            Keys.bilingualTranslateTables, Keys.askReuseTranslationKey, Keys.askBaseURL,
+            Keys.bilingualTranslateTables, Keys.translationProvider, Keys.ollamaBaseURL, Keys.ollamaModel,
+            Keys.askReuseTranslationKey, Keys.askBaseURL,
             Keys.askModel, Keys.askSystemPrompt, Keys.askIncludeContext
         ]
         for k in allPortableKeys {
@@ -689,9 +752,11 @@ final class Preferences {
             "showCodeLineNumbers": showCodeLineNumbers,
             "showStatusBarStats": showStatusBarStats,
             "customCSS": customCSS,
+            "cjkSpacing": cjkSpacing,
             "sidebarOpen": sidebarOpen,
             "sidebarWidth": sidebarWidth,
             "defaultReadOnly": defaultReadOnly,
+            "editorEngine": editorEngine,
             "autoPairBrackets": autoPairBrackets,
             "tabSize": tabSize,
             "bulletMarker": bulletMarker,
@@ -717,6 +782,10 @@ final class Preferences {
                 "style": translationStyle,
                 "customPrompt": translationCustomPrompt,
                 "translateTables": bilingualTranslateTables,
+                "provider": translationProvider,
+                "ollamaBaseURL": ollamaBaseURL,
+                "ollamaModel": ollamaModel,
+                "appleOfflineSupported": TranslationService.supportsAppleOfflineTranslation,
                 "cacheCount": TranslationService.shared.cache.count,
                 "sessionTokens": TranslationService.shared.sessionTokens,
                 "sessionUnits": TranslationService.shared.sessionTranslatedUnits

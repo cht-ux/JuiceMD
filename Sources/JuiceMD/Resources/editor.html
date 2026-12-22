@@ -35,6 +35,7 @@
                 <button type="button" class="sidebar-tab is-active" data-tab="files" role="tab" aria-selected="true">文件</button>
                 <button type="button" class="sidebar-tab" data-tab="outline" role="tab" aria-selected="false">大纲</button>
                 <button type="button" class="sidebar-tab" data-tab="search" role="tab" aria-selected="false">搜索</button>
+                <button type="button" class="sidebar-tab" data-tab="annotations" role="tab" aria-selected="false">批注<span id="ann-tab-count" class="sidebar-tab-badge"></span></button>
             </div>
 
             <!-- Files Pane -->
@@ -87,6 +88,21 @@
                 </div>
                 <div id="ws-search-status" class="ws-search-status">输入关键词搜索当前文件夹内 Markdown 文档</div>
                 <div id="ws-search-results" class="sidebar-scroll ws-search-results"></div>
+            </div>
+
+            <!-- Git-Clean Sidecar Annotations Pane -->
+            <div id="pane-annotations" class="sidebar-pane">
+                <div class="ann-toolbar">
+                    <div class="ann-filters">
+                        <button type="button" class="ann-filter-btn is-active" data-ann-filter="all">全部</button>
+                        <button type="button" class="ann-filter-dot" data-color="yellow" data-ann-filter="yellow" title="黄色高亮"></button>
+                        <button type="button" class="ann-filter-dot" data-color="green" data-ann-filter="green" title="绿色高亮"></button>
+                        <button type="button" class="ann-filter-dot" data-color="blue" data-ann-filter="blue" title="蓝色高亮"></button>
+                        <button type="button" class="ann-filter-dot" data-color="pink" data-ann-filter="pink" title="粉色高亮"></button>
+                    </div>
+                    <button type="button" id="btn-export-annotations" class="ann-export-btn" title="将当前文档批注导出为 Markdown 标签页">导出</button>
+                </div>
+                <div id="annotations-list" class="sidebar-scroll ann-list"></div>
             </div>
         </aside>
 
@@ -149,6 +165,9 @@
             <!-- Dual-Pane Split View Container -->
             <div id="editor-split-container" class="editor-split-container">
                 <section id="primary-pane" class="editor-pane is-focused">
+                    <!-- CodeMirror 6 Incremental AST Live Preview / Source Host -->
+                    <div id="cm6-editor-host" class="cm6-editor-host hidden"></div>
+
                     <!-- Live Preview WYSIWYG Scroller -->
                     <div id="editor-scroller" class="editor-scroller">
                         <article id="write" class="typora-write"></article>
@@ -412,6 +431,9 @@
     <script src="js/mermaid-renderer.js"></script>
     <script src="js/markdown-parser.js"></script>
     <script src="js/typora-editor.js"></script>
+    <script src="js/cm6-editor.bundle.js"></script>
+    <script src="js/annotations.js"></script>
+    <script src="js/link-preview.js"></script>
     <script src="js/selection-toolbar.js"></script>
     <script src="js/bilingual.js"></script>
     <script src="js/app.js"></script>

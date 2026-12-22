@@ -109,6 +109,10 @@
     const btnCheckUpdates = document.getElementById('btn-check-updates');
     const setUpdateStatus = document.getElementById('set-update-status');
     const btnDownloadUpdate = document.getElementById('btn-download-update');
+    const btnCancelUpdate = document.getElementById('btn-cancel-update');
+    const btnOpenReleasePage = document.getElementById('btn-open-release-page');
+    const setUpdateProgress = document.getElementById('set-update-progress');
+    const setUpdateProgressBar = document.getElementById('set-update-progress-bar');
 
     const setFollowSystem = document.getElementById('set-follow-system');
     const setAutoThemePair = document.getElementById('set-auto-theme-pair');
@@ -125,9 +129,11 @@
     const setCodeFontCustom = document.getElementById('set-code-font-custom');
     const setShowCodeLineNum = document.getElementById('set-show-code-linenum');
     const setShowStatusStats = document.getElementById('set-show-status-stats');
+    const setCjkSpacing = document.getElementById('set-cjk-spacing');
     const setCustomCSS = document.getElementById('set-custom-css');
     const btnClearCustomCSS = document.getElementById('btn-clear-custom-css');
 
+    const setEditorEngine = document.getElementById('set-editor-engine');
     const setDefaultReadOnly = document.getElementById('set-default-readonly');
     const setAutoPair = document.getElementById('set-auto-pair');
     const setTabSize = document.getElementById('set-tab-size');
@@ -147,6 +153,12 @@
     const setPdfMargin = document.getElementById('set-pdf-margin');
     const setHtmlEmbedImages = document.getElementById('set-html-embed-images');
 
+    const setTransProvider = document.getElementById('set-trans-provider');
+    const optTransApple = document.getElementById('opt-trans-apple');
+    const setOllamaBaseURL = document.getElementById('set-ollama-baseurl');
+    const setOllamaModel = document.getElementById('set-ollama-model');
+    const btnCheckLocalProviders = document.getElementById('btn-check-local-providers');
+    const setLocalProviderStatus = document.getElementById('set-local-provider-status');
     const setTransApiKey = document.getElementById('set-trans-apikey');
     const setApiKeyStatus = document.getElementById('set-apikey-status');
     const btnToggleKeyVis = document.getElementById('btn-toggle-key-vis');
@@ -178,7 +190,102 @@
     let clearKeyFlag = false;
     let clearAskKeyFlag = false;
     let lastUpdateUrl = '';
+    let updateActionMode = 'start'; // 'start' | 'restart'
     let hasUncommittedPreview = false;
+
+    function formatMB(bytes) {
+        const mb = Number(bytes || 0) / (1024 * 1024);
+        return mb.toFixed(1);
+    }
+
+    function renderUpdateState(state) {
+        if (!setUpdateStatus || !state) return;
+        const phase = state.phase || (state.ok === false ? 'error' : (state.hasUpdate ? 'available' : 'upToDate'));
+        if (state.url !== undefined) lastUpdateUrl = state.url || '';
+
+        const setProgress = (visible, percent, indeterminate) => {
+            if (!setUpdateProgress || !setUpdateProgressBar) return;
+            setUpdateProgress.classList.toggle('hidden', !visible);
+            setUpdateProgress.classList.toggle('is-indeterminate', Boolean(visible && indeterminate));
+            if (visible && !indeterminate) {
+                setUpdateProgressBar.style.width = `${Math.max(0, Math.min(100, Number(percent || 0)))}%`;
+            }
+        };
+
+        if (btnCheckUpdates) btnCheckUpdates.disabled = false;
+        if (btnDownloadUpdate) {
+            btnDownloadUpdate.disabled = false;
+            btnDownloadUpdate.classList.add('hidden');
+        }
+        if (btnCancelUpdate) btnCancelUpdate.classList.add('hidden');
+        if (btnOpenReleasePage) btnOpenReleasePage.classList.add('hidden');
+        setProgress(false, 0, false);
+
+        if (phase === 'idle') {
+            setUpdateStatus.textContent = '对比 GitHub Releases 最新版本';
+            setUpdateStatus.className = 'settings-test-status';
+        } else if (phase === 'checking') {
+            if (btnCheckUpdates) btnCheckUpdates.disabled = true;
+            setUpdateStatus.textContent = '正在检查 GitHub Releases…';
+            setUpdateStatus.className = 'settings-test-status';
+        } else if (phase === 'upToDate') {
+            setUpdateStatus.textContent = `已是最新版本（v${state.currentVersion || ''}）`;
+            setUpdateStatus.className = 'settings-test-status is-ok';
+        } else if (phase === 'available') {
+            const extra = state.message ? `（${state.message}）` : '';
+            if (state.canAutoUpdate === false && state.autoUpdateReason) {
+                setUpdateStatus.textContent = `发现新版本 ${state.latestVersion}：${state.autoUpdateReason}`;
+                setUpdateStatus.className = 'settings-test-status';
+                if (btnOpenReleasePage && lastUpdateUrl) btnOpenReleasePage.classList.remove('hidden');
+            } else {
+                setUpdateStatus.textContent = `发现新版本 ${state.latestVersion}（当前 v${state.currentVersion || ''}）${extra}`;
+                setUpdateStatus.className = 'settings-test-status is-ok';
+                updateActionMode = 'start';
+                if (btnDownloadUpdate) {
+                    btnDownloadUpdate.textContent = '立即更新并重启';
+                    btnDownloadUpdate.classList.remove('hidden');
+                }
+            }
+        } else if (phase === 'downloading') {
+            if (btnCheckUpdates) btnCheckUpdates.disabled = true;
+            const total = Number(state.totalBytes || 0);
+            const received = Number(state.receivedBytes || 0);
+            const pct = Number(state.progress || 0);
+            setUpdateStatus.textContent = total > 0
+                ? `正在下载 ${state.latestVersion || '更新'}… ${pct}%（${formatMB(received)} / ${formatMB(total)} MB）`
+                : `正在下载 ${state.latestVersion || '更新'}…（${formatMB(received)} MB）`;
+            setUpdateStatus.className = 'settings-test-status';
+            if (btnCancelUpdate) btnCancelUpdate.classList.remove('hidden');
+            setProgress(true, pct, total <= 0);
+        } else if (phase === 'verifying') {
+            if (btnCheckUpdates) btnCheckUpdates.disabled = true;
+            setUpdateStatus.textContent = '正在校验 SHA-256 完整性…';
+            setUpdateStatus.className = 'settings-test-status';
+            setProgress(true, 100, true);
+        } else if (phase === 'extracting') {
+            if (btnCheckUpdates) btnCheckUpdates.disabled = true;
+            setUpdateStatus.textContent = '正在解压并验证应用签名…';
+            setUpdateStatus.className = 'settings-test-status';
+            setProgress(true, 100, true);
+        } else if (phase === 'installing') {
+            if (btnCheckUpdates) btnCheckUpdates.disabled = true;
+            setUpdateStatus.textContent = '更新已就绪，正在退出并重启应用…';
+            setUpdateStatus.className = 'settings-test-status is-ok';
+            setProgress(true, 100, true);
+        } else if (phase === 'readyToRestart') {
+            setUpdateStatus.textContent = `更新 ${state.latestVersion || ''} 已下载校验完成，重启即可生效`;
+            setUpdateStatus.className = 'settings-test-status is-ok';
+            updateActionMode = 'restart';
+            if (btnDownloadUpdate) {
+                btnDownloadUpdate.textContent = '重启完成更新';
+                btnDownloadUpdate.classList.remove('hidden');
+            }
+        } else if (phase === 'error') {
+            setUpdateStatus.textContent = state.message || '更新失败';
+            setUpdateStatus.className = 'settings-test-status is-err';
+            if (btnOpenReleasePage && lastUpdateUrl) btnOpenReleasePage.classList.remove('hidden');
+        }
+    }
 
     function switchTab(tabName) {
         const target = SETTINGS_TABS.includes(tabName) ? tabName : 'general';
@@ -308,8 +415,10 @@
         setFontSelector(setCodeFontPreset, setCodeFontCustom, CODE_FONT_PRESETS, prefs.codeFont || '');
         if (setShowCodeLineNum) setShowCodeLineNum.checked = prefs.showCodeLineNumbers !== false;
         if (setShowStatusStats) setShowStatusStats.checked = prefs.showStatusBarStats !== false;
+        if (setCjkSpacing) setCjkSpacing.checked = prefs.cjkSpacing !== false;
         if (setCustomCSS) setCustomCSS.value = typeof prefs.customCSS === 'string' ? prefs.customCSS : '';
 
+        if (setEditorEngine) setEditorEngine.value = prefs.editorEngine === 'classic' ? 'classic' : 'cm6';
         if (setDefaultReadOnly) setDefaultReadOnly.checked = Boolean(prefs.defaultReadOnly);
         if (setAutoPair) setAutoPair.checked = prefs.autoPairBrackets !== false;
         if (setTabSize) setTabSize.value = String(prefs.tabSize || 4);
@@ -352,6 +461,13 @@
             if (setTransStyle) setTransStyle.value = tr.style || 'technical';
             if (setTransPrompt) setTransPrompt.value = tr.customPrompt || '';
             if (setTransTables) setTransTables.checked = tr.translateTables !== false;
+            if (setTransProvider) setTransProvider.value = tr.provider || 'auto';
+            if (setOllamaBaseURL) setOllamaBaseURL.value = tr.ollamaBaseURL || 'http://127.0.0.1:11434';
+            if (setOllamaModel) setOllamaModel.value = tr.ollamaModel || '';
+            if (optTransApple && tr.appleOfflineSupported === false) {
+                optTransApple.disabled = true;
+                optTransApple.textContent = 'Apple 原生离线翻译（仅 macOS 26+）';
+            }
             if (setCacheStats) {
                 setCacheStats.textContent = `已缓存 ${tr.cacheCount || 0} 条 · 本次已译 ${tr.sessionUnits || 0} 段 (约 ${(tr.sessionTokens || 0).toLocaleString()} tokens)`;
             }
@@ -396,6 +512,7 @@
             codeFont: readFontSelector(setCodeFontPreset, setCodeFontCustom),
             showCodeLineNumbers: setShowCodeLineNum ? setShowCodeLineNum.checked : true,
             showStatusBarStats: setShowStatusStats ? setShowStatusStats.checked : true,
+            cjkSpacing: setCjkSpacing ? setCjkSpacing.checked : true,
             customCSS: setCustomCSS ? setCustomCSS.value : '',
             codeBlockWrap: setCodeWrap ? setCodeWrap.checked : false
         });
@@ -422,9 +539,11 @@
             codeFont: readFontSelector(setCodeFontPreset, setCodeFontCustom),
             showCodeLineNumbers: setShowCodeLineNum ? setShowCodeLineNum.checked : true,
             showStatusBarStats: setShowStatusStats ? setShowStatusStats.checked : true,
+            cjkSpacing: setCjkSpacing ? setCjkSpacing.checked : true,
             customCSS: setCustomCSS ? setCustomCSS.value : '',
             sidebarOpen: setSidebarOpenEl ? setSidebarOpenEl.checked : true,
             defaultReadOnly: setDefaultReadOnly ? setDefaultReadOnly.checked : false,
+            editorEngine: setEditorEngine ? setEditorEngine.value : 'cm6',
             autoPairBrackets: setAutoPair ? setAutoPair.checked : true,
             tabSize: Number(setTabSize ? setTabSize.value : 4) === 2 ? 2 : 4,
             bulletMarker: setBulletMarker ? setBulletMarker.value : '-',
@@ -448,7 +567,10 @@
                 targetLang: setTransLang ? setTransLang.value : 'auto',
                 style: setTransStyle ? setTransStyle.value : 'technical',
                 customPrompt: setTransPrompt ? setTransPrompt.value.trim() : '',
-                translateTables: setTransTables ? setTransTables.checked : true
+                translateTables: setTransTables ? setTransTables.checked : true,
+                provider: setTransProvider ? setTransProvider.value : 'auto',
+                ollamaBaseURL: setOllamaBaseURL ? setOllamaBaseURL.value.trim() : 'http://127.0.0.1:11434',
+                ollamaModel: setOllamaModel ? setOllamaModel.value.trim() : ''
             },
             ask: {
                 reuseTranslationKey: setAskReuseKey ? setAskReuseKey.checked : true,
@@ -515,6 +637,7 @@
     }
     if (setShowCodeLineNum) setShowCodeLineNum.addEventListener('change', sendLivePreview);
     if (setShowStatusStats) setShowStatusStats.addEventListener('change', sendLivePreview);
+    if (setCjkSpacing) setCjkSpacing.addEventListener('change', sendLivePreview);
     if (setCodeWrap) setCodeWrap.addEventListener('change', sendLivePreview);
     if (setCustomCSS) setCustomCSS.addEventListener('input', sendLivePreview);
     if (btnClearCustomCSS && setCustomCSS) {
@@ -556,16 +679,26 @@
     if (btnResetPrefs) btnResetPrefs.addEventListener('click', () => sendToNative('resetPreferences'));
     if (btnCheckUpdates) {
         btnCheckUpdates.addEventListener('click', () => {
-            if (setUpdateStatus) {
-                setUpdateStatus.textContent = '正在检查 GitHub Releases…';
-                setUpdateStatus.className = 'settings-test-status';
-            }
-            if (btnDownloadUpdate) btnDownloadUpdate.classList.add('hidden');
+            renderUpdateState({ phase: 'checking' });
             sendToNative('checkForUpdates');
         });
     }
     if (btnDownloadUpdate) {
         btnDownloadUpdate.addEventListener('click', () => {
+            if (updateActionMode === 'restart') {
+                sendToNative('restartToApplyUpdate');
+            } else {
+                sendToNative('startInAppUpdate');
+            }
+        });
+    }
+    if (btnCancelUpdate) {
+        btnCancelUpdate.addEventListener('click', () => {
+            sendToNative('cancelInAppUpdate');
+        });
+    }
+    if (btnOpenReleasePage) {
+        btnOpenReleasePage.addEventListener('click', () => {
             if (lastUpdateUrl) sendToNative('openLink', { href: lastUpdateUrl, baseDir: '' });
         });
     }
@@ -686,6 +819,15 @@
     if (btnClearCache) {
         btnClearCache.addEventListener('click', () => sendToNative('clearTranslationCache'));
     }
+    if (btnCheckLocalProviders) {
+        btnCheckLocalProviders.addEventListener('click', () => {
+            if (setLocalProviderStatus) {
+                setLocalProviderStatus.textContent = '正在检测本地 Ollama 与系统离线包…';
+                setLocalProviderStatus.className = 'settings-test-status';
+            }
+            sendToNative('checkLocalProviders');
+        });
+    }
 
     document.getElementById('btn-settings-cancel').addEventListener('click', () => {
         if (hasUncommittedPreview) {
@@ -752,24 +894,29 @@
             }
         },
         receiveUpdateCheckResult(res) {
-            if (!setUpdateStatus || !res) return;
-            if (!res.ok) {
-                lastUpdateUrl = '';
-                setUpdateStatus.textContent = res.message || '检查更新失败';
-                setUpdateStatus.className = 'settings-test-status is-err';
-                if (btnDownloadUpdate) btnDownloadUpdate.classList.add('hidden');
-                return;
-            }
-            lastUpdateUrl = res.url || '';
-            if (res.hasUpdate) {
-                setUpdateStatus.textContent = `发现新版本 ${res.latestVersion}（当前 v${res.currentVersion}）`;
-                setUpdateStatus.className = 'settings-test-status is-ok';
-                if (btnDownloadUpdate) btnDownloadUpdate.classList.toggle('hidden', !lastUpdateUrl);
+            renderUpdateState(res);
+        },
+        receiveUpdateState(state) {
+            renderUpdateState(state);
+        },
+        receiveLocalProviders(info) {
+            if (!setLocalProviderStatus || !info) return;
+            const parts = [];
+            if (info.ollamaRunning && Array.isArray(info.ollamaModels)) {
+                parts.push(`Ollama 已运行（${info.ollamaModels.length} 个模型：${info.ollamaModels.slice(0, 3).join(', ')}）`);
             } else {
-                setUpdateStatus.textContent = `已是最新版本（v${res.currentVersion}）`;
-                setUpdateStatus.className = 'settings-test-status is-ok';
-                if (btnDownloadUpdate) btnDownloadUpdate.classList.add('hidden');
+                parts.push('Ollama 未检测到');
             }
+            if (info.appleOfflineSupported) {
+                const map = {
+                    installed: 'Apple 离线翻译语言包已就绪',
+                    download_needed: 'Apple 离线翻译需在系统设置下载语言包',
+                    unsupported: '当前语言暂不支持离线包'
+                };
+                parts.push(map[info.appleOfflineStatus] || 'Apple 离线翻译可用');
+            }
+            setLocalProviderStatus.textContent = parts.join(' · ');
+            setLocalProviderStatus.className = 'settings-test-status ' + ((info.ollamaRunning || info.appleOfflineStatus === 'installed') ? 'is-ok' : '');
         },
         showToast
     };

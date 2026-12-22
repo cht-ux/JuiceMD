@@ -1,0 +1,21 @@
+{
+  "name": "juicemd-editor-bundle",
+  "private": true,
+  "description": "Build toolchain for JuiceMD CodeMirror 6 incremental AST Live Preview bundle",
+  "scripts": {
+    "build": "esbuild src/index.js --bundle --format=iife --global-name=JuiceCM6 --platform=browser --target=safari16 --minify --outfile=../Sources/JuiceMD/Resources/js/cm6-editor.bundle.js"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.8.0",
+    "@codemirror/lang-markdown": "^6.3.1",
+    "@codemirror/language": "^6.10.8",
+    "@codemirror/search": "^6.5.9",
+    "@codemirror/state": "^6.5.2",
+    "@codemirror/view": "^6.36.4",
+    "@lezer/highlight": "^1.2.1",
+    "@lezer/markdown": "^1.4.2"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.0"
+  }
+}

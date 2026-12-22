@@ -157,7 +157,12 @@
                         <div class="settings-update-row">
                             <button type="button" id="btn-check-updates" class="settings-sub-btn">检查更新</button>
                             <span id="set-update-status" class="settings-test-status">对比 GitHub Releases 最新版本</span>
-                            <button type="button" id="btn-download-update" class="link-reset-btn hidden">前往下载 →</button>
+                            <button type="button" id="btn-download-update" class="settings-primary-inline-btn hidden">立即更新并重启</button>
+                            <button type="button" id="btn-cancel-update" class="settings-sub-btn hidden">取消</button>
+                            <button type="button" id="btn-open-release-page" class="link-reset-btn hidden">手动打开下载页</button>
+                        </div>
+                        <div id="set-update-progress" class="settings-update-progress hidden" aria-hidden="true">
+                            <div id="set-update-progress-bar" class="settings-update-progress-bar"></div>
                         </div>
                     </div>
                 </section>
@@ -278,6 +283,13 @@
                             </div>
                             <label class="settings-switch"><input id="set-show-status-stats" type="checkbox" checked><span class="switch-track"></span></label>
                         </div>
+                        <div class="settings-row">
+                            <div class="settings-label">
+                                <strong>中西文自动微距精排（视觉渲染）</strong>
+                                <span>为中文与英文/数字之间自动留出排版微距，绝不改动原 Markdown 文件</span>
+                            </div>
+                            <label class="settings-switch"><input id="set-cjk-spacing" type="checkbox" checked><span class="switch-track"></span></label>
+                        </div>
                         <div class="settings-field" style="margin-top:8px;">
                             <div class="settings-field-head">
                                 <label for="set-custom-css">自定义 CSS 片段（实时注入并支持导出 HTML）</label>
@@ -292,6 +304,16 @@
                 <section id="settings-pane-editor" class="settings-pane">
                     <div class="settings-group">
                         <div class="settings-group-title">阅读与输入习惯</div>
+                        <div class="settings-row">
+                            <div class="settings-label">
+                                <strong>编辑内核</strong>
+                                <span>CodeMirror 6 支持增量 AST 实时预览、精准落光标、跨段选区与源码高亮</span>
+                            </div>
+                            <select id="set-editor-engine" class="settings-select">
+                                <option value="cm6">CodeMirror 6 无缝增量预览（推荐）</option>
+                                <option value="classic">经典块级编辑（兼容模式）</option>
+                            </select>
+                        </div>
                         <div class="settings-row">
                             <div class="settings-label">
                                 <strong>启动时默认开启只读阅读模式</strong>
@@ -441,10 +463,40 @@
                     </div>
                 </section>
 
-                <!-- 5. Translation (DeepSeek) Tab -->
+                <!-- 5. Translation (DeepSeek / Local Ollama / Apple Offline) Tab -->
                 <section id="settings-pane-translation" class="settings-pane">
                     <div class="settings-group">
-                        <div class="settings-group-title">DeepSeek API 配置</div>
+                        <div class="settings-group-title">翻译引擎与本地零配置兜底</div>
+                        <div class="settings-row">
+                            <div class="settings-label">
+                                <strong>翻译引擎优先级</strong>
+                                <span>自动兜底顺序：云端 API Key → 本地 Ollama → macOS 原生离线翻译</span>
+                            </div>
+                            <select id="set-trans-provider" class="settings-select">
+                                <option value="auto">自动兜底（推荐）</option>
+                                <option value="api">仅使用云端 API</option>
+                                <option value="ollama">本地 Ollama（免 Key）</option>
+                                <option value="apple" id="opt-trans-apple">Apple 原生离线翻译（macOS 26+）</option>
+                            </select>
+                        </div>
+                        <div class="settings-two-col" style="margin-top:8px;">
+                            <div class="settings-field">
+                                <label for="set-ollama-baseurl">本地 Ollama 地址</label>
+                                <input id="set-ollama-baseurl" type="text" class="settings-input" placeholder="http://127.0.0.1:11434" autocomplete="off" spellcheck="false">
+                            </div>
+                            <div class="settings-field">
+                                <label for="set-ollama-model">Ollama 模型（留空自动选取）</label>
+                                <input id="set-ollama-model" type="text" class="settings-input" placeholder="留空自动使用首个本地模型" autocomplete="off" spellcheck="false">
+                            </div>
+                        </div>
+                        <div class="settings-test-row">
+                            <button type="button" id="btn-check-local-providers" class="settings-sub-btn">检测本地 Ollama / 系统离线包</button>
+                            <span id="set-local-provider-status" class="settings-test-status"></span>
+                        </div>
+                    </div>
+
+                    <div class="settings-group">
+                        <div class="settings-group-title">云端 API 配置（DeepSeek / OpenAI 兼容）</div>
                         <div class="settings-field">
                             <div class="settings-field-head">
                                 <label for="set-trans-apikey">API Key</label>

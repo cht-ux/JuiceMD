@@ -132,6 +132,9 @@ class SettingsWindowController {
             case 'ready':
                 this.isWebReady = true;
                 this.pushSettings();
+                if (this.deps.updater) {
+                    this.pushUpdaterState(this.deps.updater.getState());
+                }
                 this.callRenderer('switchTab', this.pendingTab);
                 break;
 
@@ -201,6 +204,24 @@ class SettingsWindowController {
                 await this._checkUpdates();
                 break;
 
+            case 'startInAppUpdate':
+                if (this.deps.updater) {
+                    this.deps.updater.startUpdate();
+                }
+                break;
+
+            case 'cancelInAppUpdate':
+                if (this.deps.updater) {
+                    this.deps.updater.cancelDownload();
+                }
+                break;
+
+            case 'restartToApplyUpdate':
+                if (this.deps.updater) {
+                    this.deps.updater.restartToApplyUpdate();
+                }
+                break;
+
             case 'fetchModels':
                 await this._fetchModels(payload);
                 break;
@@ -212,6 +233,12 @@ class SettingsWindowController {
             case 'testAskConnection':
                 await this._testAsk(payload);
                 break;
+
+            case 'checkLocalProviders': {
+                const info = await this.deps.translationService.checkLocalProviders();
+                this.callRenderer('receiveLocalProviders', info);
+                break;
+            }
 
             default:
                 break;
@@ -252,9 +279,11 @@ class SettingsWindowController {
         if (typeof payload.showCodeLineNumbers === 'boolean') preferences.showCodeLineNumbers = payload.showCodeLineNumbers;
         if (typeof payload.showStatusBarStats === 'boolean') preferences.showStatusBarStats = payload.showStatusBarStats;
         if (typeof payload.customCSS === 'string') preferences.customCSS = payload.customCSS;
+        if (typeof payload.cjkSpacing === 'boolean') preferences.cjkSpacing = payload.cjkSpacing;
 
         if (typeof payload.sidebarOpen === 'boolean') preferences.sidebarOpen = payload.sidebarOpen;
         if (typeof payload.defaultReadOnly === 'boolean') preferences.defaultReadOnly = payload.defaultReadOnly;
+        if (payload.editorEngine) preferences.editorEngine = payload.editorEngine;
         if (typeof payload.autoPairBrackets === 'boolean') preferences.autoPairBrackets = payload.autoPairBrackets;
         if (payload.tabSize !== undefined) preferences.tabSize = payload.tabSize;
         if (payload.bulletMarker) preferences.bulletMarker = payload.bulletMarker;
@@ -282,6 +311,9 @@ class SettingsWindowController {
             if (tr.style) preferences.translationStyle = tr.style;
             if (typeof tr.customPrompt === 'string') preferences.translationCustomPrompt = tr.customPrompt;
             if (typeof tr.translateTables === 'boolean') preferences.bilingualTranslateTables = tr.translateTables;
+            if (tr.provider) preferences.translationProvider = tr.provider;
+            if (typeof tr.ollamaBaseURL === 'string') preferences.ollamaBaseURL = tr.ollamaBaseURL;
+            if (typeof tr.ollamaModel === 'string') preferences.ollamaModel = tr.ollamaModel;
         }
 
         const ak = payload.ask;
@@ -361,33 +393,15 @@ class SettingsWindowController {
         this.callRenderer('showToast', '已恢复默认设置');
     }
 
+    pushUpdaterState(state) {
+        if (!this.isWebReady) return;
+        this.callRenderer('receiveUpdateState', state);
+    }
+
     async _checkUpdates() {
-        const currentVersion = app.getVersion() || '2.3.0';
-        try {
-            const resp = await fetch('https://api.github.com/repos/cht-ux/JuiceMD/releases/latest', {
-                headers: {
-                    Accept: 'application/vnd.github+json',
-                    'User-Agent': `JuiceMD/${currentVersion}`
-                },
-                signal: AbortSignal.timeout(10000)
-            });
-            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-            const json = await resp.json();
-            const tagName = String(json.tag_name || '');
-            if (!tagName) throw new Error('无效的版本响应');
-            this.callRenderer('receiveUpdateCheckResult', {
-                ok: true,
-                hasUpdate: MediaExportUtils.isNewerVersion(tagName, currentVersion),
-                currentVersion,
-                latestVersion: tagName,
-                url: String(json.html_url || 'https://github.com/cht-ux/JuiceMD/releases')
-            });
-        } catch (err) {
-            this.callRenderer('receiveUpdateCheckResult', {
-                ok: false,
-                message: (err && err.message) || '暂时无法获取最新版本信息'
-            });
-        }
+        if (!this.deps.updater) return;
+        await this.deps.updater.checkForUpdates();
+        this.pushUpdaterState(this.deps.updater.getState());
     }
 
     async _fetchModels(payload) {
